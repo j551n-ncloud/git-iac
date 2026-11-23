@@ -104,8 +104,16 @@ class BuildImagesTest(unittest.TestCase):
         # buildx one (pipeline 468). A test that changes answer
         # depending on how the pipeline was launched is worse than no
         # test - it fails on the runs you most want it to pass on.
+        # The registry variables too: the suite may itself run in a GitLab
+        # pipeline whose CI_REGISTRY* would otherwise select the GitLab
+        # default instead of what the test sets.
         for knob in ("BUILD_CACHE", "FORCE_REBUILD", "DOCKER",
-                     "EXISTING_TAGS", "BUILDX_OK"):
+                     "EXISTING_TAGS", "BUILDX_OK",
+                     "REGISTRY_URL", "REGISTRY_PROJECT", "REGISTRY_USER",
+                     "REGISTRY_PASSWORD", "REGISTRY_TOKEN", "HARBOR_URL",
+                     "HARBOR_PROJECT", "HARBOR_ROBOT_USER", "HARBOR_ROBOT_TOKEN",
+                     "CI_REGISTRY", "CI_REGISTRY_IMAGE", "CI_REGISTRY_USER",
+                     "CI_REGISTRY_PASSWORD", "CI_JOB_TOKEN"):
             e.pop(knob, None)
         e.update({
             "PATH": self.bin + os.pathsep + e["PATH"],
@@ -148,10 +156,48 @@ class BuildImagesTest(unittest.TestCase):
 
     # --- refusing to start ------------------------------------------------
 
-    def test_missing_harbor_url_is_fatal(self):
+    def test_missing_registry_is_fatal(self):
         self.add_submodule("docs-site", [""])
         proc = self.run_script(["docs-site"], expect_rc=1, HARBOR_URL="")
-        self.assertIn("HARBOR_URL is empty", proc.stderr)
+        self.assertIn("REGISTRY_URL is empty", proc.stderr)
+
+    # --- which registry, and what its image names look like ---------------
+
+    def test_registry_variables_win_over_the_old_harbor_names(self):
+        rev = self.add_submodule("docs-site", [""])
+        self.run_script(["docs-site"], REGISTRY_URL="zot.example.com:5000",
+                        REGISTRY_PROJECT="build")
+        self.assertEqual(self.built_tags(),
+                         {"docs-site_IMAGE": f"zot.example.com:5000/build/docs-site:{rev}"})
+
+    def test_harbor_variables_alone_still_work(self):
+        """The compatibility promise: an existing Harbor setup is not
+        touched by the new names."""
+        rev = self.add_submodule("docs-site", [""])
+        proc = self.run_script(["docs-site"])
+        self.assertEqual(self.built_tags(),
+                         {"docs-site_IMAGE": f"registry.example.com/library/docs-site:{rev}"})
+        self.assertIn("from harbor", proc.stdout)
+
+    def test_gitlab_registry_is_the_default_inside_gitlab_ci(self):
+        """GitLab's layout has the project in the path:
+        host/group/project/image:tag, not host/project/image:tag."""
+        rev = self.add_submodule("docs-site", [""])
+        self.run_script(["docs-site"], HARBOR_URL="", HARBOR_PROJECT="",
+                        CI_REGISTRY="registry.gitlab.example.com",
+                        CI_REGISTRY_IMAGE="registry.gitlab.example.com/grp/build")
+        self.assertEqual(
+            self.built_tags(),
+            {"docs-site_IMAGE": f"registry.gitlab.example.com/grp/build/docs-site:{rev}"})
+
+    def test_existing_tag_check_uses_the_chosen_registry(self):
+        rev = self.add_submodule("docs-site", [""])
+        proc = self.run_script(
+            ["docs-site"], HARBOR_URL="", HARBOR_PROJECT="",
+            CI_REGISTRY="registry.gitlab.example.com",
+            CI_REGISTRY_IMAGE="registry.gitlab.example.com/grp/build",
+            EXISTING_TAGS=f"registry.gitlab.example.com/grp/build/docs-site:{rev}")
+        self.assertIn("already in the registry, skipping build", proc.stdout)
 
     # --- nothing to do ----------------------------------------------------
 
@@ -263,7 +309,7 @@ class BuildImagesTest(unittest.TestCase):
         rev = self.add_submodule("docs-site", [""])
         proc = self.run_script(["docs-site"],
                                EXISTING_TAGS=f"registry.example.com/library/docs-site:{rev}")
-        self.assertIn("already in Harbor, skipping build", proc.stdout)
+        self.assertIn("already in the registry, skipping build", proc.stdout)
 
     def test_buildx_path_uses_a_registry_cache_and_pushes_directly(self):
         self.add_submodule("docs-site", [""])

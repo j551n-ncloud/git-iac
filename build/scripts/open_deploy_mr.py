@@ -6,7 +6,7 @@ anything redeploys.
 Two things get bumped, from two artifacts:
 
   IMAGE TAGS, from built_images.env - the `image:` line in whichever
-  compose file already references that Harbor repo.
+  compose file already references that image repository.
 
   GIT STACK PINS, from built_submodules.tsv - the `version:` of the
   git_stacks entry whose `repo:` is that submodule's remote. That pin
@@ -30,7 +30,7 @@ SESSION = requests.Session()
 
 
 def load_built_images(path: str = "built_images.env") -> dict[str, str]:
-    """name -> full image ref (harbor/project/name:tag), keyed by the
+    """name -> full image ref (<registry path>/name:tag, whichever registry layout), keyed by the
     submodule directory name (NAME_IMAGE=... -> NAME)."""
     images: dict[str, str] = {}
     if not os.path.exists(path):
@@ -143,7 +143,7 @@ def deploy_api() -> tuple[str, str, dict] | None:
     api_url = os.environ.get("CI_API_V4_URL")
     token = os.environ.get("DEPLOY_API_TOKEN")
     project_path = os.environ.get("DEPLOY_PROJECT_PATH", "services/deploy")
-    # Hard failure, not a skip. Images were built and pushed to Harbor by
+    # Hard failure, not a skip. Images were built and pushed to the registry by
     # the time this runs, so "no MR opened" is a real outcome someone has
     # to act on - and a green pipeline that quietly opened nothing looks
     # exactly like one that had nothing to open. services/deploy refuses
@@ -201,9 +201,9 @@ def list_compose_files(base: str, headers: dict) -> list[str]:
                   if e["type"] == "blob" and e["path"].endswith("/docker-compose.yml"))
 
 
-def find_compose_path(base: str, headers: dict, harbor_repo: str,
+def find_compose_path(base: str, headers: dict, image_repo: str,
                       cache: dict[str, str | None]) -> str | None:
-    """The compose file that already references this Harbor repo, or
+    """The compose file that already references this image repository, or
     None.
 
     Searched by content, not by assuming compose/<image-name>/: a stack
@@ -213,17 +213,17 @@ def find_compose_path(base: str, headers: dict, harbor_repo: str,
         if path not in cache:
             cache[path] = get_file_at_ref(base, headers, path, "main")
         content = cache[path]
-        if content and bump_image_line(content, harbor_repo, "probe") is not None:
+        if content and bump_image_line(content, image_repo, "probe") is not None:
             return path
     return None
 
 
-def bump_image_line(content: str, harbor_repo: str, new_ref: str) -> str | None:
-    """Replace an `image: <harbor_repo>:<anything>` line with new_ref.
+def bump_image_line(content: str, image_repo: str, new_ref: str) -> str | None:
+    """Replace an `image: <image_repo>:<anything>` line with new_ref.
     Returns None if no line in this file actually references that
-    Harbor repo - the caller treats that as "not this stack's image,
+    image repository - the caller treats that as "not this stack's image,
     skip it" rather than a bug."""
-    pattern = re.compile(r"^(\s*image:\s*)" + re.escape(harbor_repo) + r":\S+", re.MULTILINE)
+    pattern = re.compile(r"^(\s*image:\s*)" + re.escape(image_repo) + r":\S+", re.MULTILINE)
     new_content, count = pattern.subn(lambda m: m.group(1) + new_ref, content)
     return new_content if count else None
 
@@ -373,19 +373,19 @@ def collect_image_bumps(base: str, headers: dict) -> dict[str, tuple[str, str]]:
     out: dict[str, tuple[str, str]] = {}
     cache: dict[str, str | None] = {}
     for name, new_ref in load_built_images().items():
-        harbor_repo = new_ref.rsplit(":", 1)[0]
-        path = find_compose_path(base, headers, harbor_repo, cache)
+        image_repo = new_ref.rsplit(":", 1)[0]
+        path = find_compose_path(base, headers, image_repo, cache)
         if path is None:
             print(f"  ! {name}: no compose file in services/deploy references "
-                  f"{harbor_repo} - skipping, pin it there first.", file=sys.stderr)
+                  f"{image_repo} - skipping, pin it there first.", file=sys.stderr)
             continue
         # Later images fold into the edit the earlier ones already made,
         # so two images in one file end up as one commit, not two that
         # each revert the other.
         base_content = out[path][0] if path in out else cache[path]
-        new_content = bump_image_line(base_content, harbor_repo, new_ref)
+        new_content = bump_image_line(base_content, image_repo, new_ref)
         if new_content is None:
-            print(f"  ! {name}: {path} has no image: line for {harbor_repo} - skipping.",
+            print(f"  ! {name}: {path} has no image: line for {image_repo} - skipping.",
                   file=sys.stderr)
             continue
         tag = new_ref.rsplit(":", 1)[1]

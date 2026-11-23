@@ -6,3 +6,5 @@ changed.txt
 vault.yml
 .vault_pass.txt
 built_submodules.tsv
+.trivycache/
+trivy-reports/
