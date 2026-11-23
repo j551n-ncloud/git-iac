@@ -12,8 +12,8 @@
 # of the build pipeline and installs nothing.
 #
 # NOT RUN by the author of this sample, only syntax-checked and rendered.
-# The zot version and the config keys below come from memory of zot's
-# docs: check https://zotregistry.dev/ and the releases page first.
+# The version is the latest release on 2026-11-02; the config keys follow
+# zot's docs but were not run: check https://zotregistry.dev/ first.
 
 # Pin on purpose. The "-linux-amd64" image is the full build with the
 # search, sync, scrub and UI extensions; the "zot-minimal" images have none

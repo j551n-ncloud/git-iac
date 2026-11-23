@@ -67,7 +67,7 @@ k3s_registry_configs: {}
 # line), TCP 5001 (the registry) between the server nodes and 6443, and
 # nodes that can reach each other. Verify the key names and ports against
 # https://docs.k3s.io/installation/registry-mirror for your k3s version:
-# written from memory of those docs, syntax-checked and rendered, never run.
+# written after those docs, syntax-checked and rendered, never run.
 # An image is only shared once one node has pulled it; the first pull still
 # goes upstream. Private registries: only mirror them if the nodes may all
 # see their images (images are shared between nodes without a login check).

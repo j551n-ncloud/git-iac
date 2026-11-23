@@ -145,7 +145,7 @@ creation, snapshots, `patch.yml`, `dist_upgrade.yml`, `gitlab_runner`,
 `config.yaml` and `registries.yaml` loaded as YAML), never run on a host:
 `roles/zot` and `registry.yml` (the pinned zot version and its config keys,
 among them the `sync` content mapping, `accessControl` and the optional
-`search.cve`, are from memory of zot's docs), `k3s_embedded_registry` and
+`search.cve`, follow zot's docs but were not run), `k3s_embedded_registry` and
 `k3s_registry_mirrors`/`k3s_registry_configs` (key names and the port from
 memory of the k3s docs for the embedded registry mirror). The roles and
 playbooks other than `gitlab_runner` and the first-node logic of `k3s`

@@ -20,7 +20,7 @@ or optionally your own zot.
 > Everything about registries and CVE scanning is newer and checked less:
 > the `zot` role and `registry.yml` (syntax-checked, templates rendered and
 > the generated `config.json` parsed, never started against a real zot, and
-> the zot version and config keys are from memory of its docs), the k3s
+> its config keys follow zot's docs but were never run), the k3s
 > embedded registry mirror and `k3s_registry_mirrors` (syntax-checked and
 > rendered, never run in a cluster), the Trivy CI jobs (the YAML parses and
 > the scripts are unit-tested against a stub `trivy`, but the jobs have not
