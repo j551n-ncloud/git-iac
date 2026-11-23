@@ -7,7 +7,7 @@ repo's inventory.
 
 | | |
 |---|---|
-| **infra** (this) | hosts: create the LXC, bootstrap, base packages and security updates, Debian upgrades, the CI runner, optional k3s nodes |
+| **infra** (this) | hosts: create the LXC, bootstrap, base packages and security updates, Debian upgrades, the CI runner, an optional zot registry, optional k3s nodes |
 | [**deploy**](../deploy) | stacks: compose projects on those hosts |
 
 Step by step on your own Proxmox: [docs/proxmox-tutorial.md](../docs/proxmox-tutorial.md).
@@ -29,6 +29,9 @@ flowchart TD
   line --> ks
   base -->|"ci_runner (default)"| runner["runner.yml<br/>gitlab-runner, docker executor"]
   base -->|"platform_k3s (optional)"| k3s["k3s.yml + helm<br/>gitlab-runner chart,<br/>kubernetes executor"]
+  base -->|"services_registry (optional)"| reg["registry.yml<br/>zot: push registry +<br/>pull-through cache"]
+  runner -.->|"builds push to<br/>(GitLab's own registry by default)"| reg
+  k3s -.->|"mirrors docker.io, ghcr.io"| reg
   base -->|"host in services_apps"| deploy["deploy/<br/>stacks (reads this inventory)"]
   runner -.->|runs the pipelines of| deploy
   k3s -.->|runs the pipelines of| deploy
@@ -50,9 +53,11 @@ flowchart TD
 | `playbooks/bootstrap.yml` | one-time host setup: deploy user, key, `/opt/stacks`, sudo |
 | `playbooks/base.yml` | base packages, apt holds, unattended security updates, Tailscale settings, Docker CE on `[docker_hosts]` |
 | `playbooks/runner.yml` | **default CI path**: `gitlab-runner` from GitLab's apt repo on `[ci_runner]`, docker executor, registered with a `glrt-` token from vault |
+| `playbooks/registry.yml` | **optional**: [zot](https://zotregistry.dev) on `[services_registry]` (`roles/zot`): Docker, a templated `config.json`, htpasswd users from vault, a systemd unit around a pinned image. A push registry and/or on-demand pull-through cache for docker.io and ghcr.io. Not needed with GitLab's built-in registry (the build default) |
 | `playbooks/proxmox.yml` | the Proxmox nodes themselves (`proxmox_nodes`, as root): kernel modules and sysctls for k3s LXCs |
 | `playbooks/k3s.yml` | **optional**: k3s servers (`platform_k3s`), one at a time: pinned version, `config.yaml` (token from vault), restart only on change, wait for Ready |
-| `k3s/gitlab-runner.values.yaml.example` | **optional**: Helm values for the `gitlab-runner` chart, Kubernetes executor |
+| `k3s/gitlab-runner.values.yaml.example` | **optional**: Helm values for the `gitlab-runner` chart, Kubernetes executor, with a commented note on registry mirrors for job and dind pods |
+| `roles/k3s` options | `k3s_registry_mirrors` (e.g. zot as a pull-through cache), `k3s_registry_configs`, and `k3s_embedded_registry: true` (nodes share pulled images peer to peer, k3s's built-in Spegel mirror), all off by default |
 | `playbooks/dist_upgrade.yml` | Debian 12 to 13, one host at a time, snapshot first; skips hosts with `apt_holds` |
 | `playbooks/patch.yml` | full apt upgrade, one host at a time, snapshot first, reboot if needed |
 | `playbooks/snapshot_report.yml` | read-only: every Proxmox snapshot per LXC, which tool made it, whether it gets pruned |
@@ -133,6 +138,15 @@ script, Jinja rendering of the k3s templates, and
 
 **Not run** against a real Proxmox, a real GitLab or a real k3s: LXC
 creation, snapshots, `patch.yml`, `dist_upgrade.yml`, `gitlab_runner`,
-`k3s.yml`, the Helm values, and the real `pveum` commands. The roles and
+`k3s.yml`, the Helm values, and the real `pveum` commands.
+
+**Only syntax-checked and rendered** (templates rendered with
+`ansible ... -m template`, the zot `config.json` parsed, the k3s
+`config.yaml` and `registries.yaml` loaded as YAML), never run on a host:
+`roles/zot` and `registry.yml` (the pinned zot version and its config keys,
+among them the `sync` content mapping, `accessControl` and the optional
+`search.cve`, are from memory of zot's docs), `k3s_embedded_registry` and
+`k3s_registry_mirrors`/`k3s_registry_configs` (key names and the port from
+memory of the k3s docs for the embedded registry mirror). The roles and
 playbooks other than `gitlab_runner` and the first-node logic of `k3s`
 come from a working private setup (with small edits while sanitizing); those two are new.
