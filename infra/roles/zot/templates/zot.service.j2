@@ -1,0 +1,28 @@
+# Managed by Ansible (roles/zot in infra). Local changes are overwritten.
+[Unit]
+Description=zot OCI registry ({{ zot_image }})
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Restart=always
+RestartSec=5
+ExecStartPre=-/usr/bin/docker rm -f {{ zot_name }}
+ExecStart=/usr/bin/docker run --rm --name {{ zot_name }} \
+  -p {{ zot_bind }}:{{ zot_port }}:5000 \
+  -v {{ zot_data_dir }}:/var/lib/registry \
+  -v {{ zot_config_dir }}/config.json:/etc/zot/config.json:ro \
+  -v {{ zot_config_dir }}/htpasswd:/etc/zot/htpasswd:ro \
+{% if zot_tls_cert | length > 0 and zot_tls_key | length > 0 %}
+  -v {{ zot_tls_cert }}:/etc/zot/tls.crt:ro \
+  -v {{ zot_tls_key }}:/etc/zot/tls.key:ro \
+{% endif %}
+{% if zot_sync_credentials | length > 0 %}
+  -v {{ zot_config_dir }}/sync-credentials.json:/etc/zot/sync-credentials.json:ro \
+{% endif %}
+  {{ zot_image }}
+ExecStop=/usr/bin/docker stop {{ zot_name }}
+
+[Install]
+WantedBy=multi-user.target

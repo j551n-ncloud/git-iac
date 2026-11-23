@@ -14,5 +14,15 @@ app2           ansible_host=192.168.1.62    proxmox_node=pve2  proxmox_vmid=202 
 # uncommenting brings it back.
 # app3         ansible_host=192.168.1.63  proxmox_node=pve3  proxmox_vmid=203  # stopped since 2026-01-01
 
+# OPTIONAL: your own container registry, zot (roles/zot, playbooks/registry.yml).
+# Commented out: GitLab's built-in registry is the default and needs no host.
+# Uncomment it (and give it a free address) for a push registry that is not
+# tied to GitLab and a pull-through cache for docker.io and ghcr.io. Size:
+# group_vars/services_registry/vars.yml. Not a deploy target (not in
+# `managed`), it is infrastructure like the runner.
+[services_registry]
+# registry1    ansible_host=192.168.1.65    proxmox_node=pve1  proxmox_vmid=205  # Debian 13
+
 [services:children]
 services_apps
+services_registry

@@ -1,9 +1,12 @@
 ---
 # OPTIONAL path: k3s on the platform_k3s nodes, one at a time so etcd keeps
 # quorum (2 of 3). The first node in the group starts the cluster, the
-# others join through it. Installs the pinned version, writes config.yaml (and registries.yaml
-# if k3s_registry_mirrors is set), restarts k3s only when one changed, and waits until the node is
-# Ready before touching the next one.
+# others join through it. Installs the pinned version, writes config.yaml (and
+# registries.yaml if k3s_registry_mirrors or k3s_embedded_registry is set),
+# restarts k3s only when one changed, and waits until the node is Ready
+# before touching the next one. Image caching between nodes and through a
+# pull-through registry: see k3s_embedded_registry and k3s_registry_mirrors
+# in roles/k3s/defaults/main.yml (both off by default).
 #
 #   ansible-playbook playbooks/k3s.yml --vault-password-file .vault_pass.txt --check
 #   ansible-playbook playbooks/k3s.yml --vault-password-file .vault_pass.txt [--limit k3s2]

@@ -1,3 +1,18 @@
 # Managed by Ansible (roles/k3s in infra). Local changes are overwritten.
+{# With the embedded registry on, every upstream is listed as an empty
+   mirror, unless k3s_registry_mirrors already configures it. #}
+{% set mirrors = {} %}
+{% if k3s_embedded_registry | bool %}
+{% for host in k3s_embedded_registry_upstreams %}
+{% set _ = mirrors.update({host: {}}) %}
+{% endfor %}
+{% endif %}
+{% set _ = mirrors.update(k3s_registry_mirrors) %}
+{% if mirrors | length > 0 %}
 mirrors:
-{{ k3s_registry_mirrors | to_nice_yaml(indent=2) | indent(2, first=true) }}
+{{ mirrors | to_nice_yaml(indent=2) | indent(2, first=true) }}
+{% endif %}
+{% if k3s_registry_configs | length > 0 %}
+configs:
+{{ k3s_registry_configs | to_nice_yaml(indent=2) | indent(2, first=true) }}
+{% endif %}

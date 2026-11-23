@@ -1,0 +1,92 @@
+---
+# zot as a container under systemd. Docker comes from roles/docker, run
+# before this one in playbooks/registry.yml. Re-running changes nothing
+# once config, users and unit match; a change restarts the container.
+
+- name: A user list is required
+  ansible.builtin.assert:
+    that:
+      - zot_htpasswd | length > 0
+      - "'REPLACE' not in zot_htpasswd"
+    fail_msg: >-
+      zot_htpasswd is empty or still the placeholder. Create
+      inventory/group_vars/services_registry/vault_zot.yml from the .example
+      (htpasswd -nbB <user> <password>, then ansible-vault encrypt_string).
+    quiet: true
+
+- name: Warn about plain HTTP
+  ansible.builtin.debug:
+    msg: >-
+      zot_tls_cert/zot_tls_key are empty: {{ inventory_hostname }} serves PLAIN
+      HTTP on {{ zot_bind }}:{{ zot_port }}. Logins and images are readable on
+      the wire. Fine on a LAN you control, not beyond it.
+  when: zot_tls_cert | length == 0 or zot_tls_key | length == 0
+
+- name: Config and data directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ zot_config_dir }}"
+    - "{{ zot_data_dir }}"
+
+- name: config.json
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: "{{ zot_config_dir }}/config.json"
+    mode: "0644"
+    validate: python3 -m json.tool %s
+  notify: Restart zot
+
+# bcrypt hashes, not passwords, but still only for this registry's users.
+- name: htpasswd
+  ansible.builtin.copy:
+    content: "{{ zot_htpasswd | trim }}\n"
+    dest: "{{ zot_config_dir }}/htpasswd"
+    mode: "0644"
+  diff: false
+  no_log: true
+  notify: Restart zot
+
+- name: Upstream logins for the pull-through cache
+  ansible.builtin.copy:
+    content: "{{ zot_sync_credentials | to_nice_json }}\n"
+    dest: "{{ zot_config_dir }}/sync-credentials.json"
+    mode: "0600"
+  diff: false
+  no_log: true
+  when: zot_sync_credentials | length > 0
+  notify: Restart zot
+
+- name: systemd unit
+  ansible.builtin.template:
+    src: zot.service.j2
+    dest: /etc/systemd/system/zot.service
+    mode: "0644"
+  notify: Restart zot
+
+# Restart now rather than at the end of the play, so the check below sees
+# the new config.
+- name: Apply pending changes
+  ansible.builtin.meta: flush_handlers
+
+- name: zot enabled and running
+  ansible.builtin.systemd_service:
+    name: zot
+    state: started
+    enabled: true
+    daemon_reload: true
+
+# 200 (anonymous read on) or 401 (login required) both mean it is serving.
+- name: zot answers on /v2/
+  ansible.builtin.uri:
+    url: "{{ 'https' if zot_tls_cert | length > 0 else 'http' }}://127.0.0.1:{{ zot_port }}/v2/"
+    status_code: [200, 401]
+    validate_certs: false
+  register: zot_up
+  until: zot_up.status in [200, 401]
+  retries: 12
+  delay: 5
+  when: not ansible_check_mode
+  changed_when: false

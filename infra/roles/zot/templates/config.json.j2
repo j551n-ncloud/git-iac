@@ -1,0 +1,57 @@
+{#- Managed by Ansible (roles/zot in infra). Built as a dict and dumped, so
+    the JSON is valid whatever the options are. -#}
+{% set cfg = {
+  "distSpecVersion": "1.1.0",
+  "storage": {
+    "rootDirectory": "/var/lib/registry",
+    "dedupe": true,
+    "gc": true,
+    "gcDelay": "1h",
+    "gcInterval": "24h"
+  },
+  "http": {"address": "0.0.0.0", "port": "5000"},
+  "log": {"level": zot_log_level},
+  "extensions": {}
+} %}
+{% set _ = cfg.http.update({"auth": {"htpasswd": {"path": "/etc/zot/htpasswd"}}}) %}
+{% set access = {
+  "policies": [{"users": zot_pushers, "actions": ["read", "create", "update", "delete"]}],
+  "defaultPolicy": ["read"],
+  "anonymousPolicy": ["read"] if zot_anonymous_read | bool else []
+} %}
+{% set _ = cfg.http.update({"accessControl": {"repositories": {"**": access}}}) %}
+{% if zot_tls_cert | length > 0 and zot_tls_key | length > 0 %}
+{% set _ = cfg.http.update({"tls": {"cert": "/etc/zot/tls.crt", "key": "/etc/zot/tls.key"}}) %}
+{% endif %}
+{% if zot_sync_enabled | bool and zot_sync_registries | length > 0 %}
+{% set entries = [] %}
+{% for r in zot_sync_registries %}
+{% set _ = entries.append({
+  "urls": [r.url],
+  "onDemand": true,
+  "tlsVerify": true,
+  "maxRetries": 3,
+  "retryDelay": "5m",
+  "content": [{"prefix": "**", "destination": "/" ~ r.name}]
+}) %}
+{% endfor %}
+{% set sync = {"enable": true, "registries": entries} %}
+{% if zot_sync_credentials | length > 0 %}
+{% set _ = sync.update({"credentialsFile": "/etc/zot/sync-credentials.json"}) %}
+{% endif %}
+{% set _ = cfg.extensions.update({"sync": sync}) %}
+{% endif %}
+{% if zot_ui | bool or zot_cve_scan | bool %}
+{% set search = {"enable": true} %}
+{% if zot_cve_scan | bool %}
+{% set _ = search.update({"cve": {"updateInterval": zot_cve_update_interval}}) %}
+{% endif %}
+{% set _ = cfg.extensions.update({"search": search}) %}
+{% endif %}
+{% if zot_ui | bool %}
+{% set _ = cfg.extensions.update({"ui": {"enable": true}}) %}
+{% endif %}
+{% if zot_scrub | bool %}
+{% set _ = cfg.extensions.update({"scrub": {"enable": true, "interval": "24h"}}) %}
+{% endif %}
+{{ cfg | to_nice_json }}

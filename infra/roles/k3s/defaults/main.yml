@@ -23,9 +23,55 @@ k3s_tls_san: >-
   {{ groups['platform_k3s'] + (groups['platform_k3s'] | map('extract', hostvars, 'ansible_host') | list) }}
 
 # containerd registry mirrors for /etc/rancher/k3s/registries.yaml, e.g. a
-# pull-through cache. Empty (the default) means no registries.yaml.
+# pull-through cache. Empty (the default) means no mirrors from this list.
+# Example pointing at the optional zot registry (roles/zot, playbooks/registry.yml)
+# as an on-demand cache for docker.io and ghcr.io. zot keeps each upstream
+# under its own prefix, so the rewrite adds it back:
 #   k3s_registry_mirrors:
 #     docker.io:
-#       endpoint: ["https://registry.example.com"]
-#       rewrite: {"^(.*)$": "dockerhub/$1"}
+#       endpoint: ["http://192.168.1.65:5000"]
+#       rewrite:
+#         "^(.*)$": "docker.io/$1"
+#     ghcr.io:
+#       endpoint: ["http://192.168.1.65:5000"]
+#       rewrite:
+#         "^(.*)$": "ghcr.io/$1"
+# "http://" is plain HTTP, as in zot's default config: fine on a LAN you
+# control. With TLS use "https://registry1.example.com:5000" instead. If
+# the mirror does not have an image, containerd falls back to the
+# upstream. (Syntax-checked and rendered only, not run against zot.)
 k3s_registry_mirrors: {}
+
+# Everything else registries.yaml can hold: logins and TLS settings per
+# registry, written under `configs:` as is. Example:
+#   k3s_registry_configs:
+#     "registry1.example.com:5000":
+#       auth: {username: build, password: "{{ vault_k3s_registry_password }}"}
+k3s_registry_configs: {}
+
+# OPTIONAL, default off: k3s's embedded registry mirror (built on Spegel).
+# With it on, every server node serves the images it has already pulled to
+# the other nodes over the cluster network, so a second node pulling the
+# same image takes it from a peer instead of the internet or your registry.
+# It is a cache between nodes, not a registry you push to.
+#
+# What this role writes for it:
+#   config.yaml      embedded-registry: true
+#   registries.yaml  every registry in k3s_embedded_registry_upstreams under
+#                    `mirrors:` (an empty entry per registry: that is how k3s
+#                    is told which registries to distribute)
+# The own registry belongs in the list too, by its host name as it appears
+# in image references (the GitLab registry host, or registry1.example.com:5000).
+#
+# Needs a k3s release that has it (added as experimental in the v1.29
+# line), TCP 5001 (the registry) between the server nodes and 6443, and
+# nodes that can reach each other. Verify the key names and ports against
+# https://docs.k3s.io/installation/registry-mirror for your k3s version:
+# written from memory of those docs, syntax-checked and rendered, never run.
+# An image is only shared once one node has pulled it; the first pull still
+# goes upstream. Private registries: only mirror them if the nodes may all
+# see their images (images are shared between nodes without a login check).
+k3s_embedded_registry: false
+k3s_embedded_registry_upstreams:
+  - docker.io
+  - ghcr.io

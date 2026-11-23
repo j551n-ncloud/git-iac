@@ -14,11 +14,13 @@ services_apps
 [base:children]
 edge
 services_apps
+services_registry
 ci_runner
 
 # Hosts that run Docker (roles/docker via base.yml and bin/kickstart).
 [docker_hosts:children]
 services_apps
+services_registry
 ci_runner
 
 [production:children]
