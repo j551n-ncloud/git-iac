@@ -531,7 +531,7 @@ rebuild:
 trivy-check:
   stage: check
   image:
-    name: aquasec/trivy:0.67.2
+    name: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
     entrypoint: [""]
   # Not waiting on a manual job: stage order does that, like open-deploy-mr,
   # and `dependencies` collects artifacts from whichever builder ran.

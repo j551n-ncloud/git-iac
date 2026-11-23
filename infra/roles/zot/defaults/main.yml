@@ -19,7 +19,7 @@
 # search, sync, scrub and UI extensions; the "zot-minimal" images have none
 # of them and would ignore the sync section. For an arm64 host use the
 # "-linux-arm64" image.
-zot_image: ghcr.io/project-zot/zot-linux-amd64:v2.1.5
+zot_image: ghcr.io/project-zot/zot-linux-amd64:v2.1.23
 
 zot_name: zot
 # Address and port ON THE HOST that the registry listens on. Inside the

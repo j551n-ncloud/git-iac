@@ -284,8 +284,14 @@ Everything else is a CI/CD variable, documented in the header of
 the old `HARBOR_*` names), `DEPLOY_API_TOKEN`, `DEPLOY_READ_TOKEN`,
 `BUILD_API_TOKEN`, `GIT_SSH_PRIVATE_KEY`, and the optional `CVE_BACKEND`,
 `CVE_ISSUE_ON`, `CVE_IMAGE_NAMES`, `TRIVY_SEVERITY`, `TRIVY_FAIL_ON`,
-`TRIVY_CHECK`. None of them are baked into a tracked file. The Trivy
-image tag (`aquasec/trivy:0.67.2`) is the other thing to review.
+`TRIVY_CHECK`. None of them are baked into a tracked file.
+
+The Trivy image is pinned by version and digest
+(`aquasec/trivy:0.76.2@sha256:8f6bb9...`). Keep the digest when you bump it:
+the Trivy ecosystem had a supply-chain compromise in March 2026 (fixed in
+0.69.3), and several later advisories were fixed up to 0.72.0, so check the
+[Trivy security advisories](https://github.com/aquasecurity/trivy/security/advisories)
+before changing the pin.
 
 ## Tests
 

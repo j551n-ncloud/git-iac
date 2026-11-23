@@ -259,11 +259,13 @@ class PipelineTest(unittest.TestCase):
         self.assertIn('$CVE_BACKEND != "harbor"', trivy)
         self.assertIn('$CVE_BACKEND == "harbor"', harbor)
 
-    def test_trivy_images_are_pinned_to_an_exact_version(self):
+    def test_trivy_images_are_pinned_to_a_version_and_digest(self):
+        # Digest too: the Trivy ecosystem had a supply-chain compromise in
+        # March 2026 (GHSA, fixed in 0.69.3), so a tag alone is not enough.
         for name in ("cve-scan", "trivy-check"):
             image = self.resolved(name)["image"]
             self.assertEqual(image["entrypoint"], [""], name)
-            self.assertRegex(image["name"], r"^aquasec/trivy:\d+\.\d+\.\d+$", name)
+            self.assertRegex(image["name"], r"^aquasec/trivy:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$", name)
 
     def test_trivy_db_is_cached(self):
         for name in ("cve-scan", "trivy-check"):
