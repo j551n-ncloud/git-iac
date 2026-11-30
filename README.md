@@ -28,6 +28,7 @@ approach and the reasoning behind it are readable. See
   - [CI runners](#ci-runners)
   - [Network and edge (optional)](#network-and-edge-optional)
   - [What was tried and dropped](#what-was-tried-and-dropped)
+- [History](#history)
 - [Trade-offs](#trade-offs)
 - [What is verified](#what-is-verified)
 - [Usage](#usage)
@@ -44,7 +45,7 @@ readable in one place:
 
 | | |
 |---|---|
-| [**infra/**](infra) | which hosts exist: Proxmox LXCs from one inventory line, bootstrapped, kept patched, plus the CI runner (one LXC, or optionally a k3s cluster) and a minimal Proxmox API token script |
+| [**infra/**](infra) | which hosts exist: Proxmox LXCs and cloud-init VMs from one inventory line, a read-only pre-flight before anything is created, bootstrapped, kept patched, encrypted data disks with Clevis/Tang, plus the CI runner (one LXC, or optionally a k3s cluster) and a minimal Proxmox API token script |
 | [**deploy/**](deploy) | what runs on them: Ansible playbooks, run from GitLab CI, that snapshot the target and update Docker Compose stacks over SSH |
 | [**build/**](build) | where your own images come from: builds them, pushes to a registry of your choice (GitLab's built-in one by default, zot or Harbor), checks them with Trivy, and opens a merge request against `deploy` to bump the pin |
 
@@ -85,6 +86,8 @@ flowchart LR
 | **Rollback stays manual** | No rollback job in CI | A compromised CI should not be able to roll hosts back |
 | **Pinned images, updates as MRs** | A daily job opens one MR per stack for a newer tag. Patch and minor auto-merge, majors wait | Fixes arrive by themselves, breaking changes need a person |
 | **Root-only steps are printed, not automated** | Feature flags like `keyctl` and device passthrough are left to `pct set` as root | The API token never needs root |
+| **Check before you create** | `bin/kickstart` runs a read-only doctor first: token rights, template, snapshot-capable storage, free IP, groups, node RAM | A 403 or a full disk shows up before anything exists, not halfway through |
+| **Destructive steps need two keys** | The LUKS role formats only a completely blank disk and only with `luks_format: true`; `--skip-tags luks_format` never formats | A wrong device name can't wipe data |
 
 ## Design decisions
 
@@ -116,6 +119,15 @@ These come from running the original setup, newest lessons included.
   group: give it stacks like any host, deploy the branch to it by hand,
   merge when it looks right. Its secrets are its own (`group_vars/staging`),
   never production's. Delete the LXC when you're done.
+- **VMs from a cloud image, set up through the API.** A per-node Debian 13
+  genericcloud template (the image import is the one root step), then
+  full clones with cloud-init through API parameters only (user, key, IP,
+  DNS), no snippet files. Extra disks are addressed by
+  `/dev/disk/by-id`, because `sdX` names swap between boots.
+- **Encrypted data disks unlock through Tang.** LUKS2 with a Clevis
+  binding and a passphrase slot as fallback. `_netdev` and `nofail` mean a
+  missing Tang never blocks the boot; the volume stays locked and unlocks
+  by itself when Tang returns.
 - **Snapshot-capable storage is required.** LVM-thin, ZFS or btrfs.
   `patch.yml` fails closed without a snapshot. Hosts that can't be
   snapshotted (a VM with passthrough disks) are marked and rely on
@@ -214,12 +226,32 @@ What the original setup uses and why:
 - A free-form "run a command on a host" CI job (too much blast radius).
 - A rollback button in CI (see Core concepts).
 
+## History
+
+- **Early 2026:** the public edge first (a VPS reverse proxy with WireGuard
+  tunnels into the lab, resources as YAML blueprints).
+- **Spring 2026:** tried [Proxmox-GitOps](https://github.com/stevius10/Proxmox-GitOps)
+  and contributed multi-node cluster support upstream: a fix so
+  `PROXMOX_NODE` is honored in every role task instead of a hardcoded node
+  ([#303](https://github.com/stevius10/Proxmox-GitOps/pull/303), merged as
+  [#308](https://github.com/stevius10/Proxmox-GitOps/pull/308)). A
+  self-bootstrapping platform turned out to be more than this lab wanted.
+- **2026-09:** the deploy pipeline, in the style of the Ansible setup used
+  at work to manage 200+ HPC nodes: plain inventories, roles, one change
+  one effect. Since then about 690 commits and 260 merged MRs in deploy
+  alone, plus the build pipeline a week later.
+- **2026-10:** k3s for CI runners and the internal reverse proxy, after
+  Kubernetes for all apps was dropped.
+- **2026-11:** infra as its own repo with one shared inventory, the doctor,
+  cloud-init VMs and Clevis/Tang data disks.
+
 ## Trade-offs
 
 - **Not a one-click platform.** You choose and wire the reverse proxy,
   SSO and monitoring yourself. Projects like
-  [Proxmox-GitOps](https://github.com/stevius10/Proxmox-GitOps) or urbex
-  make more of those decisions for you.
+  [Proxmox-GitOps](https://github.com/stevius10/Proxmox-GitOps) or
+  [urbex](https://github.com/urbforge/urbex) make more of those decisions
+  for you.
 - **GitLab CI only.** The pipelines are `.gitlab-ci.yml`.
 - **Deploys depend on GitLab** being up.
 - **Shared hosts share a snapshot.** Rolling back one LXC rolls back every
@@ -232,6 +264,7 @@ What the original setup uses and why:
 | Where | What |
 |---|---|
 | **In production, in the private original** | creating LXCs with `bin/kickstart`, bootstrap, base and unattended upgrades, `patch.yml`, deploy with snapshot and auto-deploy, the image update MRs, build with Harbor and its CVE scan, k3s runners |
+| **Run on a real Proxmox in the private original, then ported** | the doctor, cloud-init VMs, Tang, LUKS with Clevis including reboot, Tang down, recovery and the refusal to format a non-blank disk (2026-11-30, see [infra/README.md](infra/README.md#what-is-verified)) |
 | **Run here** | `ansible-inventory --graph`, `--syntax-check` on every playbook, `bash -n` on every script, Jinja rendering of the k3s templates, the unit tests in `build/` and `deploy/`, `proxmox-api-token.sh` against a stand-in for `pveum` |
 | **Only syntax-checked or unit-tested** | the `gitlab_runner` role, the first-node handling in `k3s`, the `zot` role, the k3s registry mirror options, the Trivy jobs (against a stub `trivy`) |
 
@@ -274,8 +307,8 @@ ansible-playbook deploy/playbooks/deploy.yml --limit <host> -e stack_filter=<nam
 |---|---|
 | `infra/inventory/` | hosts, one line each, in numbered files; group classes in `group_vars/` |
 | `infra/bin/kickstart` | create, bootstrap and base a host from its inventory line |
-| `infra/playbooks/` | provision, bootstrap, base, runner, registry, k3s, patch, dist_upgrade, reports |
-| `infra/roles/` | `base`, `docker`, `tailscale`, `host_bootstrap`, `proxmox_lxc`, `proxmox_snapshot`, `proxmox_host`, `gitlab_runner`, `zot`, `k3s` |
+| `infra/playbooks/` | doctor, provision, bootstrap, base, runner, registry, k3s, tang, luks, patch, dist_upgrade, reports |
+| `infra/roles/` | `base`, `docker`, `tailscale`, `host_bootstrap`, `proxmox_lxc`, `proxmox_vm`, `proxmox_snapshot`, `proxmox_host`, `gitlab_runner`, `zot`, `k3s`, `tang`, `luks_clevis` |
 | `deploy/compose/` | one directory per stack |
 | `deploy/inventory/host_vars/` | which stacks run on which host |
 | `deploy/inventory/group_vars/<env>/vault_<stack>.yml` | per-stack secrets (`.example` files here) |
@@ -329,18 +362,9 @@ With none set, CI uses GitLab's own container registry.
 
 ## Roadmap
 
-Running in the private original, being ported here:
-
-- **A read-only pre-flight ("doctor")** that `bin/kickstart` runs first:
-  token rights, template, snapshot-capable storage, free IP, groups, node
-  RAM, and the exact `pct set` command for root-only features.
-- **Cloud-init VMs** (`proxmox_vm`): a full clone of a per-node Debian 13
-  cloud template, cloud-init through the API, extra disks.
-- **Encrypted data disks with Clevis and Tang** (`tang`, `luks_clevis`):
-  LUKS2 unlocked at boot by Tang, a passphrase slot as fallback. The role
-  only formats a completely blank disk, and the format step can be
-  skipped with a tag.
-- **Staging kept out of production runs** (`managed:!staging`).
+- **Staging kept out of production runs** (`managed:!staging` in the
+  deploy jobs), running in the private original.
+- **The doctor for VMs.** It checks LXCs only so far.
 
 ## Sanitized fork
 

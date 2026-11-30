@@ -47,9 +47,12 @@ flowchart TD
 | Path | What |
 |---|---|
 | `inventory/` | every Proxmox guest (`##-name` files, see `inventory/README.md`), groups, vmid/node and host settings (`host_vars/`) |
-| `bin/kickstart <host>` | **a new LXC**: write its line into `inventory/0x-*`, then this creates it, bootstraps it and applies base (`playbooks/kickstart.yml`). `--check` previews, `bin/kickstart --free` suggests vmid, IP and node |
+| `bin/kickstart <host>` | **a new LXC or VM**: write its line into `inventory/0x-*`, then this creates it, bootstraps it and applies base (`playbooks/kickstart.yml`). It runs the doctor first and stops on a FAIL. `--check` previews, `--doctor` runs only the doctor, `bin/kickstart --free` suggests vmid, IP and node |
+| `playbooks/doctor.yml` | read-only pre-flight per LXC, PASS/WARN/FAIL: vmid and name, feature flags an API token can't set (with the `pct set` command for root), token rights, template, storage (snapshots, free space, over 85% full), bridge, free address (ping, ARP, inventory), groups against the deploy repo's stacks, node RAM. Only GET calls, safe in CI |
 | `scripts/proxmox-api-token.sh` | run as root on one Proxmox node: a minimal role, user and API token, prints the `.proxmox.json` template |
-| `playbooks/provision.yml` | creates LXCs the inventory has and Proxmox doesn't; compares existing ones, never changes them |
+| `playbooks/provision.yml` | creates LXCs and VMs the inventory has and Proxmox doesn't; compares existing ones, never changes them. Hosts in `[vms]` go through `roles/proxmox_vm` |
+| `playbooks/tang.yml` | Tang server for Clevis disk unlock on `[tang_servers]` (`roles/tang`), prints the thumbprint to pin. Its keys in `/var/lib/tang` are what unlocks the disks: the host needs a backup job |
+| `playbooks/luks.yml` | LUKS2 data disks unlocked at boot by Clevis against Tang (`roles/luks_clevis`), on `[vms]` with `luks_devices` in host_vars. Formats only a completely blank device and only with `luks_format: true`; those tasks carry the tag `luks_format`, so `--skip-tags luks_format` never formats |
 | `playbooks/bootstrap.yml` | one-time host setup: deploy user, key, `/opt/stacks`, sudo |
 | `playbooks/base.yml` | base packages, apt holds, unattended security updates, Tailscale settings, Docker CE on `[docker_hosts]` |
 | `playbooks/runner.yml` | **default CI path**: `gitlab-runner` from GitLab's apt repo on `[ci_runner]`, docker executor, registered with a `glrt-` token from vault |
@@ -67,7 +70,8 @@ flowchart TD
 
 ```
 bin/kickstart --free                    # suggests vmid, IP, node for a new inventory line
-bin/kickstart <host> --check            # then without --check
+bin/kickstart <host> --doctor           # read-only pre-flight (bin/kickstart --doctor: every LXC)
+bin/kickstart <host> --check            # doctor + dry run, then without --check
 ansible-playbook playbooks/base.yml --check --diff
 ansible-playbook playbooks/patch.yml -e @.proxmox.json --limit <host>
 ```
@@ -75,6 +79,45 @@ ansible-playbook playbooks/patch.yml -e @.proxmox.json --limit <host>
 `.proxmox.json` (gitignored) holds `proxmox_api_url`,
 `proxmox_api_token_id` and `proxmox_api_token_secret`. The script above
 prints it. Never commit it.
+
+## VMs and encrypted data disks
+
+A VM is a line in a group under `[vms]` (e.g. `[staging_vms]`), sizes as
+`vm_*` (defaults in `group_vars/all.yml`), lists in host_vars:
+
+```yaml
+vm_extra_disks:
+  - { slot: scsi1, size_gb: 8, serial: data1 }   # in the guest: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1
+```
+
+`bin/kickstart <host>` then clones the node's Debian 13 cloud template
+(`vm_templates`, made once per node: the API downloads the image, root on
+the node imports it, the only root step), sets cloud-init through the API
+(`deploy` user with the deploy key and sudo, static IP, DNS), resizes the
+system disk, adds the extra disks, starts it, waits for cloud-init,
+installs the QEMU guest agent, then runs bootstrap and base as `deploy`.
+The doctor only knows LXCs and skips VMs.
+
+An encrypted data disk with Clevis/Tang (host_vars of the VM; a
+passphrase slot from vault as `vault_luks_passphrase` is the fallback
+when Tang is gone):
+
+```yaml
+luks_format: true              # only for the first run on a blank disk
+luks_devices:
+  - device: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1   # by-id: sdX names swap between boots
+    name: data1
+    fs: ext4
+    mountpoint: /mnt/data1
+    tang_url: http://<tang host>
+    tang_thp: <thumbprint>     # optional pin, printed by playbooks/tang.yml
+```
+
+At boot the volume unlocks through Tang once the network is up
+(`_netdev`, `clevis-luks-askpass`). Without Tang the VM still boots
+(`nofail`) and keeps the volume locked; if Tang comes back within
+`luks_unlock_timeout` (120 s) it unlocks by itself, later
+`playbooks/luks.yml --skip-tags luks_format` unlocks and mounts it.
 
 ## Why it is split from deploy
 
@@ -136,7 +179,16 @@ Checked by running them: `ansible-inventory --graph`,
 script, Jinja rendering of the k3s templates, and
 `scripts/proxmox-api-token.sh` against a stand-in for `pveum`.
 
-**Not run** against a real Proxmox, a real GitLab or a real k3s: LXC
+**Run on a real Proxmox VE 9.2 cluster in the private original
+(2026-11-30), then ported here:** the doctor (an existing LXC, a new one
+with keyctl, a missing template and `dir` storage), creating an LXC and a
+cloud-init VM with `bin/kickstart`, `tang.yml`, and `luks.yml`: format,
+Tang binding, reboot with automatic unlock, reboot with Tang down (boots,
+stays locked, unlocks by itself when Tang returns), recovery after the
+timeout, the passphrase slot, idempotent re-runs, and the guard refusing
+a non-blank disk.
+
+**Not run here** against a real Proxmox, a real GitLab or a real k3s: LXC
 creation, snapshots, `patch.yml`, `dist_upgrade.yml`, `gitlab_runner`,
 `k3s.yml`, the Helm values, and the real `pveum` commands.
 
