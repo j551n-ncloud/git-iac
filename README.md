@@ -148,10 +148,17 @@ These come from running the original setup, newest lessons included.
 - **The unit of change is a pointer.** Image sources are git submodules in
   `build/`; moving a submodule SHA is what triggers a build. The image is
   tagged with that SHA, and a tag the registry already has is not rebuilt.
-- **Fresh builds, no long-lived layer cache.** `--pull`, apt upgrade and
-  `npm ci` every time, so base-image and dependency fixes always land.
-  Speed comes from a registry pull-through cache instead (docker.io and
-  ghcr.io through Harbor or zot), which also ends Docker Hub rate limits.
+- **Registry layer cache, OS layer refreshed daily.** Builds use a
+  registry-backed buildx cache (tag `buildcache` next to the image,
+  `BUILD_CACHE=false` turns it off) and always `--pull` the base image.
+  A cached `apt upgrade` / `apk upgrade` layer would otherwise never run
+  again, so the build passes `APT_REFRESH` / `APK_REFRESH` set to today's
+  date and the Dockerfiles use it right before the upgrade: that layer is
+  rebuilt once a day and OS fixes land (found when Trivy kept reporting
+  packages that were already fixed upstream). No persistent BuildKit
+  daemon and no `if-not-present` pulls. A pull-through cache for docker.io
+  and ghcr.io (Harbor or zot) speeds up base pulls and ends Docker Hub
+  rate limits.
 - **Own update checker, not Renovate.** One MR per stack, patch and minor
   auto-merge, majors held, `# image-check: ignore` per image. Renovate
   would have needed a self-run image and two tokens.
@@ -203,8 +210,6 @@ What the original setup uses and why:
 ### What was tried and dropped
 
 - Kubernetes for every app (storage didn't fit the hardware).
-- A persistent BuildKit cache and `if-not-present` pulls (stale bases,
-  missed CVE fixes).
 - Renovate (more moving parts than an own checker).
 - A free-form "run a command on a host" CI job (too much blast radius).
 - A rollback button in CI (see Core concepts).
