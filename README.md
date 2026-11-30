@@ -60,7 +60,8 @@ inventory everything reads.
 flowchart LR
   subgraph infra["infra/"]
     inv["inventory<br/>one line per host"]
-    ks["bin/kickstart<br/>create, bootstrap, base"]
+    ks["bin/kickstart<br/>doctor, create LXC or VM,<br/>bootstrap, base"]
+    enc["tang.yml + luks.yml<br/>encrypted data disks"]
     life["patch.yml, dist_upgrade.yml<br/>snapshot first"]
   end
   src["project source"] -->|commit| b["build/<br/>build, Trivy, push"]
@@ -71,6 +72,7 @@ flowchart LR
   inv -.->|read by| d
   ks --> host
   life --> host
+  enc --> host
   reg -.->|pulled at deploy| host
 ```
 

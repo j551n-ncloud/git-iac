@@ -21,12 +21,24 @@ Step by step on your own Proxmox: [docs/proxmox-tutorial.md](../docs/proxmox-tut
 flowchart TD
   line["one line in inventory/0x-*<br/>name, IP, node, vmid, size overrides"]
   subgraph ks ["bin/kickstart HOST"]
-    prov["provision.yml<br/>LXC via Proxmox API<br/>(+ raw lxc.* lines for k3s)"]
+    doc["doctor.yml<br/>read-only pre-flight, stops on FAIL<br/>(LXCs; VMs are skipped)"]
+    prov["provision.yml<br/>one play per guest type"]
+    lxc["proxmox_lxc<br/>LXC via API, nesting only<br/>(+ raw lxc.* lines for k3s)"]
+    vm["proxmox_vm<br/>clone of the node's cloud template,<br/>cloud-init via API, extra disks"]
     boot["bootstrap.yml<br/>deploy user, key, sudo, /opt/stacks"]
     base["base.yml<br/>packages, security updates,<br/>docker on docker_hosts, tailscale"]
-    prov --> boot --> base
+    doc --> prov
+    prov -->|"LXCs"| lxc
+    prov -->|"[vms]"| vm
+    lxc --> boot
+    vm --> boot
+    boot --> base
   end
   line --> ks
+  doc -.->|"WARN: root-only feature"| rootstep["printed for root:<br/>pct set VMID --features ..."]
+  base -->|"[tang_servers]"| tang["tang.yml<br/>Tang for Clevis unlock"]
+  base -->|"[vms] with luks_devices"| luks["luks.yml<br/>LUKS2 + Clevis,<br/>formats blank disks only"]
+  tang -.->|"key exchange at boot"| luks
   base -->|"ci_runner (default)"| runner["runner.yml<br/>gitlab-runner, docker executor"]
   base -->|"platform_k3s (optional)"| k3s["k3s.yml + helm<br/>gitlab-runner chart,<br/>kubernetes executor"]
   base -->|"services_registry (optional)"| reg["registry.yml<br/>zot: push registry +<br/>pull-through cache"]
