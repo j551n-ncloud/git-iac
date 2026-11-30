@@ -94,7 +94,10 @@ curl -sk -H "Authorization: PVEAPIToken=$(jq -r .proxmox_api_token_id .proxmox.j
 
 If creating a privileged container (k3s, section 8) is answered with a
 403, that is the Proxmox rule that some container features are
-`root@pam` only; see the script header.
+`root@pam` only; see the script header. The same rule covers `keyctl`,
+which is why `lxc_features` defaults to `nesting=1` (enough for Docker).
+If a container needs `keyctl`, add it afterwards as root on the node:
+`pct set <vmid> --features nesting=1,keyctl=1`, then restart it.
 
 ## 2. Fill in the inventory
 

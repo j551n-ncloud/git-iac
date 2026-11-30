@@ -132,6 +132,20 @@
       delegate_to: localhost
       register: lxc_create
       no_log: true
+      failed_when: false
+
+    # no_log above hides the token, but also the reason a create fails.
+    # Show only the HTTP status and Proxmox's own message.
+    - name: "{{ inventory_hostname }} | The create request must be accepted"
+      ansible.builtin.assert:
+        quiet: true
+        that: lxc_create.status | default(0) == 200
+        fail_msg: >-
+          {{ inventory_hostname }}: Proxmox refused the create, HTTP
+          {{ lxc_create.status | default('?') }}:
+          {{ lxc_create.json.message | default(lxc_create.msg | default('no message')) }}
+          {{ lxc_create.json.errors | default('') }}
+      when: not ansible_check_mode
 
     - name: "{{ inventory_hostname }} | Wait for the create task"
       ansible.builtin.uri:

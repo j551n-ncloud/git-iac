@@ -5,7 +5,7 @@ lxc_cores: 2
 lxc_memory: 4096
 lxc_swap: 512
 lxc_disk_gb: 30
-lxc_features: "nesting=1,keyctl=1"
+lxc_features: "nesting=1"   # keyctl is root@pam only, see all.yml
 
 # Your GitLab. gitlab.com or a self-hosted instance, no trailing slash.
 gitlab_runner_url: https://gitlab.example.com
