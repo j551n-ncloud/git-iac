@@ -1,0 +1,24 @@
+---
+# LUKS2 data disks unlocked at boot by Clevis against Tang
+# (roles/luks_clevis), on every VM with luks_devices in its host_vars.
+#
+#   ansible-playbook playbooks/luks.yml --limit <host>
+#   ansible-playbook playbooks/luks.yml --limit <host> --skip-tags luks_format   # never formats
+#
+# A device is formatted only when it is completely blank AND the host has
+# luks_format: true. Existing LUKS devices only get their Tang binding,
+# crypttab, fstab and mount checked. Needs vault (luks passphrase):
+# --vault-password-file .vault_pass.txt
+
+- name: LUKS + Clevis
+  hosts: vms
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Only hosts with luks_devices
+      ansible.builtin.meta: end_host
+      when: luks_devices | default([]) | length == 0
+
+    - name: LUKS + Clevis
+      ansible.builtin.include_role:
+        name: luks_clevis

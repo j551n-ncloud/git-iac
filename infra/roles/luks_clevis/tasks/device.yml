@@ -1,0 +1,139 @@
+---
+# One entry of luks_devices. Formats only a device with no signature at
+# all and only with luks_format: true (tag luks_format). An existing LUKS
+# device only gets its Tang binding, crypttab, fstab and mount checked.
+# Anything else fails. The passphrase only ever goes through stdin.
+
+- name: "{{ luks.name }} | Device exists"
+  ansible.builtin.stat:
+    path: "{{ luks.device }}"
+  register: luks_dev
+
+- name: "{{ luks.name }} | Device must exist"
+  ansible.builtin.assert:
+    quiet: true
+    that: luks_dev.stat.exists
+    fail_msg: "{{ luks.device }} does not exist on {{ inventory_hostname }}."
+
+- name: "{{ luks.name }} | Is it LUKS"
+  ansible.builtin.command: cryptsetup isLuks {{ luks.device }}
+  register: luks_isluks
+  changed_when: false
+  failed_when: false
+
+- name: "{{ luks.name }} | Signatures on it"
+  ansible.builtin.command: wipefs --no-act --noheadings --output TYPE {{ luks.device }}
+  register: luks_wipefs
+  changed_when: false
+
+- name: "{{ luks.name }} | What blkid finds"
+  ansible.builtin.command: blkid -p -o value -s TYPE -s PTTYPE {{ luks.device }}
+  register: luks_blkid
+  changed_when: false
+  failed_when: luks_blkid.rc not in [0, 2]   # 2: nothing found
+
+- name: "{{ luks.name }} | State"
+  ansible.builtin.set_fact:
+    luks_is_luks: "{{ luks_isluks.rc == 0 }}"
+    luks_is_empty: "{{ luks_wipefs.stdout | trim == '' and luks_blkid.rc == 2 }}"
+
+- name: "{{ luks.name }} | Only LUKS or a blank device"
+  ansible.builtin.assert:
+    quiet: true
+    that: luks_is_luks or luks_is_empty
+    fail_msg: >-
+      {{ luks.device }} is neither LUKS nor blank (found: {{ (luks_wipefs.stdout_lines + luks_blkid.stdout_lines) | unique | join(', ') }}).
+      Refusing to touch it. Wrong device in luks_devices?
+
+- name: "{{ luks.name }} | A blank device is formatted only on request"
+  ansible.builtin.assert:
+    quiet: true
+    that: luks_is_luks or luks_format | bool
+    fail_msg: "{{ luks.device }} is blank. Set luks_format: true to format it as LUKS2."
+
+- name: "{{ luks.name }} | Format as LUKS2"
+  when: luks_is_empty and luks_format | bool
+  tags: luks_format
+  block:
+    - name: "{{ luks.name }} | A passphrase is set"
+      ansible.builtin.assert:
+        quiet: true
+        that: luks_passphrase | length >= 16
+        fail_msg: "luks_passphrase (vault_luks_passphrase) is missing or shorter than 16 characters."
+      no_log: true
+
+    - name: "{{ luks.name }} | luksFormat"
+      ansible.builtin.command: cryptsetup luksFormat --type luks2 --batch-mode --key-file - {{ luks.device }}
+      args:
+        stdin: "{{ luks_passphrase }}"
+        stdin_add_newline: false
+      no_log: true
+
+    - name: "{{ luks.name }} | Now LUKS"
+      ansible.builtin.set_fact:
+        luks_is_luks: true
+
+- name: "{{ luks.name }} | Must be LUKS by now"
+  ansible.builtin.assert:
+    quiet: true
+    that: luks_is_luks
+    fail_msg: "{{ luks.device }} is still blank (format skipped with --skip-tags luks_format?)."
+
+- name: "{{ luks.name }} | Clevis bindings"
+  ansible.builtin.command: clevis luks list -d {{ luks.device }}
+  register: luks_bindings
+  changed_when: false
+  failed_when: false
+
+- name: "{{ luks.name }} | Bind to Tang"
+  ansible.builtin.command:
+    # -y trusts Tang's key unpinned; with tang_thp the pin decides instead.
+    argv: >-
+      {{ ['clevis', 'luks', 'bind'] + ([] if luks.tang_thp is defined else ['-y'])
+         + ['-k', '-', '-d', luks.device, 'tang',
+            {'url': luks.tang_url} | combine({'thp': luks.tang_thp} if luks.tang_thp is defined else {}) | to_json] }}
+    stdin: "{{ luks_passphrase }}"
+    stdin_add_newline: false
+  when: luks.tang_url not in luks_bindings.stdout
+  no_log: true
+
+- name: "{{ luks.name }} | LUKS UUID"
+  ansible.builtin.command: blkid -s UUID -o value {{ luks.device }}
+  register: luks_uuid
+  changed_when: false
+
+- name: "{{ luks.name }} | crypttab"
+  ansible.builtin.lineinfile:
+    path: /etc/crypttab
+    regexp: '^{{ luks.name }}\s'
+    line: "{{ luks.name }} UUID={{ luks_uuid.stdout | trim }} none luks,_netdev,nofail,timeout={{ luks_unlock_timeout }}"
+    create: true
+    mode: "0600"
+
+- name: "{{ luks.name }} | Is it open"
+  ansible.builtin.stat:
+    path: /dev/mapper/{{ luks.name }}
+  register: luks_mapper
+
+- name: "{{ luks.name }} | Unlock through Tang"
+  ansible.builtin.command: clevis luks unlock -d {{ luks.device }} -n {{ luks.name }}
+  when: not luks_mapper.stat.exists
+
+- name: "{{ luks.name }} | Filesystem inside"
+  ansible.builtin.command: blkid -p -o value -s TYPE /dev/mapper/{{ luks.name }}
+  register: luks_inner
+  changed_when: false
+  failed_when: luks_inner.rc not in [0, 2]
+
+- name: "{{ luks.name }} | Make the filesystem"
+  ansible.builtin.command: mkfs.{{ luks.fs }} -L {{ luks.name }} /dev/mapper/{{ luks.name }}
+  when: luks_inner.rc == 2
+  tags: luks_format
+
+- name: "{{ luks.name }} | Mounted by fstab"
+  ansible.posix.mount:
+    src: /dev/mapper/{{ luks.name }}
+    path: "{{ luks.mountpoint }}"
+    fstype: "{{ luks.fs }}"
+    opts: defaults,_netdev,nofail
+    state: mounted

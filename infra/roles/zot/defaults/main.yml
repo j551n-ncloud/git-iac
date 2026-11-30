@@ -1,0 +1,87 @@
+---
+# OPTIONAL registry: zot (https://zotregistry.dev), an OCI registry in one
+# binary, run as a container under systemd. Two jobs, use either or both:
+#
+#   1. Push registry for the build pipeline: REGISTRY_URL=registry1:5000
+#      (see build/README.md).
+#   2. On-demand pull-through cache for docker.io and ghcr.io, so hosts and
+#      k3s nodes pull base images over the LAN and survive Docker Hub's
+#      rate limits (k3s_registry_mirrors in the k3s role points at it).
+#
+# Not needed if GitLab's built-in registry is enough: that is the default
+# of the build pipeline and installs nothing.
+#
+# NOT RUN by the author of this sample, only syntax-checked and rendered.
+# The version is the latest release on 2026-11-02; the config keys follow
+# zot's docs but were not run: check https://zotregistry.dev/ first.
+
+# Pin on purpose. The "-linux-amd64" image is the full build with the
+# search, sync, scrub and UI extensions; the "zot-minimal" images have none
+# of them and would ignore the sync section. For an arm64 host use the
+# "-linux-arm64" image.
+zot_image: ghcr.io/project-zot/zot-linux-amd64:v2.1.23
+
+zot_name: zot
+# Address and port ON THE HOST that the registry listens on. Inside the
+# container zot always uses 0.0.0.0:5000.
+zot_bind: 0.0.0.0
+zot_port: 5000
+
+# Blobs and manifests. Put it on a disk that has room: a cache for
+# docker.io and ghcr.io grows. Garbage collection is on (below).
+zot_data_dir: /srv/zot
+zot_config_dir: /etc/zot
+
+# --- authentication ---------------------------------------------------
+# htpasswd with bcrypt entries, one line per user, from vault (see
+# inventory/group_vars/services_registry/vault_zot.yml.example). Create a
+# line with:   htpasswd -nbB build 'PASSWORD'
+zot_htpasswd: "{{ vault_zot_htpasswd }}"
+# Users from that file who may push (create, update, delete).
+zot_pushers: [build]
+# true: anyone who can reach the port can PULL without a login, which is
+# what k3s nodes and docker daemons need for a pull-through cache. Pushing
+# always needs a login. false: every pull needs one too.
+zot_anonymous_read: true
+
+# --- TLS --------------------------------------------------------------
+# Paths ON THE HOST of a certificate (full chain) and key. Empty means
+# PLAIN HTTP: acceptable on a LAN you control, and a real exposure
+# anywhere else, because logins and images then cross the wire in the
+# clear. Plain HTTP also means every client needs to be told to accept it
+# (docker "insecure-registries", containerd/k3s "http://" endpoints,
+# TRIVY_INSECURE=true), see docs/proxmox-tutorial.md.
+zot_tls_cert: ""
+zot_tls_key: ""
+
+# --- pull-through cache -----------------------------------------------
+# On-demand sync: nothing is mirrored up front, an image is fetched from
+# the upstream the first time somebody pulls it and served from disk after
+# that. Each upstream lives under its own prefix, so an image comes as
+#   <host>:5000/docker.io/library/alpine:3.20
+#   <host>:5000/ghcr.io/owner/image:tag
+# which is what the rewrite rules in k3s_registry_mirrors expect.
+zot_sync_enabled: true
+zot_sync_registries:
+  - name: docker.io
+    url: https://registry-1.docker.io
+  - name: ghcr.io
+    url: https://ghcr.io
+# Optional upstream logins (Docker Hub raises the anonymous rate limit for
+# a logged-in account). From vault, keyed by the upstream host:
+#   zot_sync_credentials:
+#     registry-1.docker.io: {username: "{{ vault_zot_dockerhub_user }}", password: "{{ vault_zot_dockerhub_token }}"}
+zot_sync_credentials: {}
+
+# --- other extensions -------------------------------------------------
+# Web UI and search (needs the search extension).
+zot_ui: true
+# Periodic integrity check of the stored blobs.
+zot_scrub: true
+# zot can scan stored images itself (Trivy built in, shown in the UI). OFF
+# by default: the Trivy CI jobs in build/ already do the scheduled check,
+# and the keys below are the part of this config least verified here.
+zot_cve_scan: false
+zot_cve_update_interval: 2h
+
+zot_log_level: info

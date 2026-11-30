@@ -1,0 +1,33 @@
+---
+# Clevis + LUKS2 for data disks (not the root disk). At boot,
+# systemd-cryptsetup asks for a password for each _netdev crypttab entry
+# once the network is up, and clevis-luks-askpass answers it from Tang.
+# With nofail a missing Tang never blocks the boot; the volume stays
+# locked until `clevis luks unlock` or the passphrase.
+
+- name: cryptsetup and Clevis
+  ansible.builtin.apt:
+    # systemd-cryptsetup: the crypttab generator and remote-cryptsetup.target,
+    # a separate package since Debian 12.
+    name: [cryptsetup, systemd-cryptsetup, clevis, clevis-luks, clevis-systemd]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Clevis answers password prompts at boot
+  ansible.builtin.systemd_service:
+    name: clevis-luks-askpass.path
+    enabled: true
+    state: started
+
+- name: Network-bound volumes are unlocked at boot
+  ansible.builtin.systemd_service:
+    name: remote-cryptsetup.target
+    enabled: true
+
+- name: Each device
+  ansible.builtin.include_tasks: device.yml
+  loop: "{{ luks_devices }}"
+  loop_control:
+    loop_var: luks
+    label: "{{ luks.name }}"

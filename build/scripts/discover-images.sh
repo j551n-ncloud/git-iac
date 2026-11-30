@@ -60,7 +60,7 @@ git -C "$root" ls-files | grep -E '(^|/)Dockerfile$' | sort | while IFS= read -r
 done > "$rows"
 
 # Two contexts deriving one name (a-b/Dockerfile and a/b/Dockerfile
-# both give <sub>-a-b) would push to a single Harbor tag, the second
+# both give <sub>-a-b) would push to a single registry tag, the second
 # build silently overwriting the first. Nothing downstream could detect
 # that afterwards, so refuse here rather than pick a winner.
 dupes="$(awk '{print $1}' "$rows" | sort | uniq -d)"
@@ -70,7 +70,7 @@ if [ -n "$dupes" ]; then
     echo "  $name" >&2
     awk -v n="$name" '$1 == n {print "    " $2}' "$rows" >&2
   done
-  echo "  Both would push to the same Harbor tag. Rename one directory." >&2
+  echo "  Both would push to the same registry tag. Rename one directory." >&2
   exit 1
 fi
 

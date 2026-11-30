@@ -1,0 +1,13 @@
+---
+# Tang servers for Clevis disk unlock (roles/tang), on [tang_servers].
+#
+#   ansible-playbook playbooks/tang.yml --limit <host>
+#
+# Prints the thumbprint to pin as tang_thp in luks_devices. The keys in
+# /var/lib/tang are what unlocks the disks: the host needs a backup job.
+
+- name: Tang
+  hosts: tang_servers
+  become: true
+  roles:
+    - tang

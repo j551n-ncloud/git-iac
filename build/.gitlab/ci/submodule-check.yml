@@ -10,7 +10,7 @@
 # and walked the pointer backwards (a stale pin).
 #
 # It opens a merge request and never commits to main. A push to main
-# builds images, pushes to Harbor and writes to services/deploy, which
+# builds images, pushes to the registry and writes to services/deploy, which
 # is exactly what the workflow rules keep a timer away from; an MR
 # reaches none of it, since merge request pipelines run `test` only.
 # tests/test_pipeline.py holds both halves of that to account.

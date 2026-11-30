@@ -4,3 +4,11 @@
 
 [staging]
 # stg1           ansible_host=192.168.1.70    proxmox_node=pve1  proxmox_vmid=170  # not created yet
+
+# Staging VMs (roles/proxmox_vm), e.g. a Clevis/LUKS test:
+# <name>  ansible_host=192.168.1.x  proxmox_node=pve2  proxmox_vmid=nnn  # + host_vars: vm_extra_disks, luks_devices
+[staging_vms]
+
+# A Tang server to test Clevis against (playbooks/tang.yml):
+# <name>  ansible_host=192.168.1.x  proxmox_node=pve1  proxmox_vmid=nnn
+[staging_tang]

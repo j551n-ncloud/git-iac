@@ -14,9 +14,12 @@
 #         built_submodules.tsv  (path, full SHA, remote URL per submodule
 #         that moved this run, also for open_deploy_mr.py - see below)
 #
-# Required env: HARBOR_URL HARBOR_PROJECT
+# Registry: REGISTRY_URL + REGISTRY_PROJECT, or the old HARBOR_URL +
+# HARBOR_PROJECT, or inside GitLab CI the instance's own registry
+# (CI_REGISTRY_IMAGE). Resolved by scripts/registry.py, which is the one
+# place that knows the naming rules. Login happens in the CI job.
 # Optional env:
-#   FORCE_REBUILD=true   rebuild and overwrite a tag Harbor already has
+#   FORCE_REBUILD=true   rebuild and overwrite a tag the registry already has
 #   BUILD_CACHE=false    skip the registry-backed layer cache
 #   DOCKER=<path>        docker CLI to use (tests point this at a stub)
 set -eu
@@ -24,13 +27,13 @@ set -eu
 list="${1:?usage: build-images.sh <submodules-file>}"
 docker="${DOCKER:-docker}"
 
-for v in HARBOR_URL HARBOR_PROJECT; do
-  eval "val=\${$v:-}"
-  if [ -z "$val" ]; then
-    echo "$v is empty - see .gitlab-ci.yml's header comment." >&2
-    exit 1
-  fi
-done
+# Two steps on purpose: `eval "$(cmd)"` would swallow cmd's exit status.
+reg_env="$(python3 "$(dirname "$0")/registry.py" --export --no-creds)" || {
+  echo "see .gitlab-ci.yml's header comment." >&2
+  exit 1
+}
+eval "$reg_env"
+echo "registry: $REGISTRY_REPO (from $REGISTRY_SOURCE)"
 
 if [ ! -s "$list" ]; then
   echo "no submodules to build - nothing to do."
@@ -41,7 +44,7 @@ fi
 
 # For every submodule in the list, not just the ones that produced an
 # image: a git_stack pins the submodule's commit, so its pin can need to
-# move even when its images were skipped as already-in-Harbor.
+# move even when its images were skipped as already in the registry.
 #
 # Full SHA (this becomes a `version:` in deploy, where an abbreviation
 # could collide) and the .gitmodules URL (what deploy's `repo:` is
@@ -117,7 +120,7 @@ echo "cache-bust args: APT_REFRESH=$refresh APK_REFRESH=$refresh"
 while read -r name ctx sub; do
   [ -n "$name" ] || continue
   rev="$(git rev-parse --short "HEAD:$sub")"
-  tag="$HARBOR_URL/$HARBOR_PROJECT/$name:$rev"
+  tag="$REGISTRY_REPO/$name:$rev"
 
   # Tags are the submodule's own commit SHA, so this is a real question,
   # not just an optimization: the same commit legitimately shows up as
@@ -131,16 +134,16 @@ while read -r name ctx sub; do
   # and it says so in the log.
   if "$docker" manifest inspect "$tag" >/dev/null 2>&1; then
     if [ "${FORCE_REBUILD:-false}" = "true" ]; then
-      echo "$name: $tag already in Harbor, REBUILDING ANYWAY (FORCE_REBUILD=true, this tag will point at new bytes)"
+      echo "$name: $tag already in the registry, REBUILDING ANYWAY (FORCE_REBUILD=true, this tag will point at new bytes)"
     else
-      echo "$name: $tag already in Harbor, skipping build"
+      echo "$name: $tag already in the registry, skipping build"
       echo "${name}_IMAGE=$tag" >> built_images.env
       continue
     fi
   fi
 
   echo "building $name from $ctx (submodule $sub @ $rev)"
-  cache_ref="$HARBOR_URL/$HARBOR_PROJECT/$name:buildcache"
+  cache_ref="$REGISTRY_REPO/$name:buildcache"
   if [ "$use_buildx" -eq 1 ]; then
     # --pull, always. A runner can cache base layers across jobs, so
     # without it a rebuild of an unchanged Dockerfile silently keeps

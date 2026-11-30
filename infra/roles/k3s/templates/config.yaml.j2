@@ -8,3 +8,6 @@ server: {{ k3s_server_url }}
 {% endif %}
 node-ip: {{ ansible_host }}
 tls-san: [{{ k3s_tls_san | join(', ') }}]
+{% if k3s_embedded_registry | bool %}
+embedded-registry: true
+{% endif %}

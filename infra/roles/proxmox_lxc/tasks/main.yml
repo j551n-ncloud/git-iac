@@ -20,7 +20,7 @@
       - "'EXAMPLEKEY' not in deploy_public_key"
     fail_msg: >-
       {{ inventory_hostname }}: needs proxmox_node, proxmox_vmid and a
-      static ansible_host on its inventory line, and the Proxmox API
+      static ansible_host on its inventory line, the Proxmox API
       credentials (-e @.proxmox.json), and deploy_public_key in
       inventory/group_vars/all.yml must be your real public key.
 
@@ -74,7 +74,7 @@
 - name: "{{ inventory_hostname }} | Read the raw config on the node"
   ansible.builtin.slurp:
     src: /etc/pve/nodes/{{ lxc_existing.node }}/lxc/{{ proxmox_vmid }}.conf
-  delegate_to: "{{ lxc_existing.node }}"
+  delegate_to: "{{ lxc_existing.node | default(proxmox_node) }}"   # templated before `when`, also for a new LXC
   connection: ssh   # the play runs with connection: local
   register: lxc_conf_file
   check_mode: false
@@ -88,6 +88,7 @@
   vars:
     cfg: "{{ lxc_config.json.data }}"
     ip_in_cfg: "{{ cfg.net0 | default('') | regex_search('ip=([0-9./]+)', '\\1') | default([''], true) | first }}"
+    mac_in_cfg: "{{ cfg.net0 | default('') | regex_search('hwaddr=([0-9A-Fa-f:]+)', '\\1') | default([''], true) | first }}"
     raw_lines: "{{ (lxc_conf_file.content | b64decode).split('\n[')[0].splitlines() | map('trim') | list if lxc_conf_file.content is defined else [] }}"
     missing_raw: "{{ lxc_raw_config | default([]) | map('trim') | reject('in', raw_lines) | list }}"
     disk_gb: "{{ cfg.rootfs | regex_search('size=(\\d+)G', '\\1') | default(['0'], true) | first }}"
@@ -98,6 +99,7 @@
          + ([] if cfg.swap | default(512) | int == lxc_swap | int else ['swap ' ~ cfg.swap | default(512) ~ ' (inventory ' ~ lxc_swap ~ ')'])
          + ([] if disk_gb | int == lxc_disk_gb | int else ['disk ' ~ disk_gb ~ 'G (inventory ' ~ lxc_disk_gb ~ 'G)'])
          + ([] if (cfg.unprivileged | default(0) | int == 1) == (lxc_unprivileged | bool) else ['unprivileged ' ~ cfg.unprivileged | default(0) ~ ' (inventory ' ~ lxc_unprivileged ~ ')'])
+         + ([] if not lxc_hwaddr | default('') or mac_in_cfg | upper == lxc_hwaddr | upper else ['hwaddr ' ~ mac_in_cfg ~ ' (inventory ' ~ lxc_hwaddr ~ ')'])
          + (['missing raw lines: ' ~ (missing_raw | join(' / '))] if missing_raw else [])
          + ([] if ip_in_cfg in ['dhcp', ansible_host ~ '/' ~ lxc_prefix] or 'ip=dhcp' in cfg.net0 | default('') else ['ip ' ~ ip_in_cfg ~ ' (inventory ' ~ ansible_host ~ ')']) }}
   when: lxc_existing != {}
@@ -207,6 +209,8 @@
           {{ inventory_hostname }} is up at {{ ansible_host }}. Next:
           ansible-playbook playbooks/bootstrap.yml --limit {{ inventory_hostname }} -e ansible_user=root -e ansible_become=false
           (root accepts the deploy key), then base.yml.
+          {{ ('Created with nesting only. As root on ' ~ proxmox_node ~ ': pct set ' ~ proxmox_vmid ~ ' --features ' ~ lxc_features ~ ' && pct reboot ' ~ proxmox_vmid)
+             if lxc_features.split(',') | map('trim') | reject('match', '^nesting=') | reject('equalto', '') | list | length > 0 else '' }}
       when: not ansible_check_mode
   vars:
     lxc_create_body:
@@ -218,9 +222,12 @@
       swap: "{{ lxc_swap }}"
       rootfs: "{{ lxc_storage }}:{{ lxc_disk_gb }}"
       net0: >-
-        name=eth0,bridge={{ lxc_bridge }},ip={{ ansible_host }}/{{ lxc_prefix }},gw={{ lxc_gateway }}{{ ',firewall=1' if lxc_firewall | bool else '' }}
+        name=eth0,bridge={{ lxc_bridge }},ip={{ ansible_host }}/{{ lxc_prefix }},gw={{ lxc_gateway }}{{ ',hwaddr=' ~ lxc_hwaddr if lxc_hwaddr | default('') else '' }}{{ ',firewall=1' if lxc_firewall | bool else '' }}
       nameserver: "{{ lxc_nameserver }}"
-      features: "{{ lxc_features }}"
+      # An API token may only set nesting (other flags are root@pam only, the
+      # create would get a 403). The rest is added by root afterwards, see the
+      # "Created" message and playbooks/doctor.yml.
+      features: "{{ lxc_features.split(',') | map('trim') | select('match', '^nesting=') | join(',') | default('nesting=0', true) }}"
       unprivileged: "{{ 1 if lxc_unprivileged | bool else 0 }}"
       onboot: "{{ 1 if lxc_onboot | bool else 0 }}"
       start: "{{ 0 if lxc_raw_config | default([]) | length > 0 else 1 }}"

@@ -1,0 +1,21 @@
+---
+# Waits for a Proxmox task (vm_upid) and fails unless it ended OK.
+- name: "{{ inventory_hostname }} | Wait for the {{ vm_what }} task"
+  ansible.builtin.uri:
+    url: "{{ proxmox_api_url }}/api2/json/nodes/{{ proxmox_node }}/tasks/{{ vm_upid | urlencode }}/status"
+    headers:
+      Authorization: "PVEAPIToken={{ proxmox_api_token_id }}={{ proxmox_api_token_secret }}"
+    validate_certs: "{{ proxmox_api_validate_certs | default(false) }}"
+    timeout: 30
+  delegate_to: localhost
+  register: vm_task
+  until: vm_task.json.data.status | default('') == 'stopped'
+  retries: 120
+  delay: 5
+  no_log: true
+
+- name: "{{ inventory_hostname }} | The {{ vm_what }} task must have succeeded"
+  ansible.builtin.assert:
+    quiet: true
+    that: vm_task.json.data.exitstatus == "OK"
+    fail_msg: "{{ inventory_hostname }}: {{ vm_what }} ended with {{ vm_task.json.data.exitstatus | default('unknown') }}."

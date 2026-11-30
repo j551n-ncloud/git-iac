@@ -209,6 +209,49 @@ class BumpLineTest(MRTestCase):
         self.assertIn("dashboard-worker", err)
 
 
+class RegistryLayoutTest(MRTestCase):
+    """The deploy repo's compose file is rewritten from whatever
+    build-images.sh produced, so each registry's layout has to survive a
+    round trip: GitLab (host/group/project/image), Harbor (host/project/
+    image) and zot with a port."""
+
+    def bump(self, old, new):
+        self.gl.branches["main"][COMPOSE] = f"services:\n  docs-site:\n    image: {old}\n    restart: always\n"
+        self.write_built(**{"docs-site": new})
+        self.run_main()
+        return self.gl.branch_content("build/docs-site", COMPOSE)
+
+    def test_gitlab_layout(self):
+        got = self.bump("registry.gitlab.example.com/grp/build/docs-site:aaaaaaa",
+                        "registry.gitlab.example.com/grp/build/docs-site:bbbbbbb")
+        self.assertIn("image: registry.gitlab.example.com/grp/build/docs-site:bbbbbbb\n", got)
+        self.assertIn("restart: always", got)
+
+    def test_zot_layout_with_a_port(self):
+        got = self.bump("zot.example.com:5000/build/docs-site:aaaaaaa",
+                        "zot.example.com:5000/build/docs-site:bbbbbbb")
+        self.assertIn("image: zot.example.com:5000/build/docs-site:bbbbbbb\n", got)
+
+    def test_harbor_layout(self):
+        got = self.bump("registry.example.com/library/docs-site:aaaaaaa",
+                        "registry.example.com/library/docs-site:bbbbbbb")
+        self.assertIn("image: registry.example.com/library/docs-site:bbbbbbb\n", got)
+
+    def test_switching_registry_is_not_guessed(self):
+        """A stack still pinned to Harbor is not silently moved to the
+        GitLab registry by a build that now pushes there: no compose
+        file references the new path, so it is skipped and says so."""
+        self.write_built(**{"docs-site": "registry.gitlab.example.com/grp/build/docs-site:bbbbbbb"})
+        _, err = self.run_main()
+        self.assertEqual(self.gl.open_mrs(), [])
+        self.assertIn("pin it there first", err)
+
+    def test_a_sibling_project_path_is_not_a_match(self):
+        got = self.bump("registry.gitlab.example.com/grp/build-other/docs-site:aaaaaaa",
+                        "registry.gitlab.example.com/grp/build/docs-site:bbbbbbb")
+        self.assertIsNone(got)
+
+
 # --- git stacks: pinned by submodule commit, not image tag -----------------
 
 HOST_VARS = "inventory/host_vars/tools.yml"

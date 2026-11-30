@@ -48,8 +48,8 @@
 # Deliberately NOT granted: VM.Snapshot.Rollback (a rollback is a human
 # decision), Sys.Modify, Permissions.Modify, Datastore.Allocate.
 #
-# Things to check on your version, because they come from memory of the
-# Proxmox docs and were not verified against a live system:
+# Things to check on your version, because they follow the Proxmox docs
+# and were not verified against a live system:
 #   * Privileged containers (k3s nodes) and feature flags other than
 #     nesting may be allowed for root@pam only. If creating a k3s LXC
 #     answers 403, create those with a root@pam token or by hand.

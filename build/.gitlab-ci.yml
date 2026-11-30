@@ -1,35 +1,42 @@
 ---
-# Builds this project's own container images and pushes them to Harbor
-# (registry.example.com), then opens a merge request against services/deploy
-# to bump the compose pin. See README.md for the overall shape. Which
-# images exist isn't hand-maintained anywhere - scripts/discover-images.sh
-# finds every Dockerfile under a changed submodule at run time.
+# Builds this project's own container images and pushes them to a
+# container registry of your choice, then opens a merge request against
+# services/deploy to bump the compose pin. See README.md for the overall
+# shape. Which images exist isn't hand-maintained anywhere -
+# scripts/discover-images.sh finds every Dockerfile under a changed
+# submodule at run time.
 #
-# Runs on a `k3s-build-runner` (Kubernetes executor on a k3s cluster,
-# privileged for dind, see https://github.com/j551n-ncloud/k3s-lxc),
-# tagged `build` - its own runner,
-# deliberately separate from services/deploy's `k3s-runner`. Two reasons: a stuck or
-# slow image build here shouldn't be able to queue behind (or in front
-# of) a fleet deploy, and this pipeline only needs LAN access to Harbor,
-# not the deploy SSH key or vault password services/deploy's jobs handle.
-# GitHub Actions is not an option either way: Harbor is internal-only
-# and unreachable from its cloud runners.
+# Runs on a runner tagged `build` (here a Kubernetes executor on a k3s
+# cluster with privileged pods for dind, see
+# https://github.com/j551n-ncloud/k3s-lxc), deliberately separate from
+# services/deploy's runner. Two reasons: a stuck or slow image build here
+# shouldn't be able to queue behind (or in front of) a fleet deploy, and
+# this pipeline only needs network access to the registry, not the deploy
+# SSH key or vault password services/deploy's jobs handle. A registry on
+# a private network is unreachable from GitHub's cloud runners, which is
+# why this is GitLab CI on a self-hosted runner.
 #
-# Required CI/CD variables (Settings > CI/CD > Variables, protected):
-#   HARBOR_URL           Variable type. registry.example.com (no scheme):
-#                         Harbor's LAN name, much faster to push to than
-#                         a public name that goes out via a public host.
-#                         The router drops DNS answers for private IPs, so
-#                         it resolves through the runner's host alias
-#                         (host_aliases in the runner's Helm values). Must
-#                         match the registry in services/deploy's image:
-#                         lines, or open_deploy_mr.py finds nothing to bump.
-#   HARBOR_PROJECT        Variable type. The Harbor project (namespace)
-#                         images get pushed under, e.g. "library" -
-#                         must already exist in Harbor, this pipeline
-#                         doesn't create one.
-#   HARBOR_ROBOT_USER      Variable type. Harbor robot account username.
-#   HARBOR_ROBOT_TOKEN     Variable type, masked. Robot account token.
+# Registry (scripts/registry.py resolves it, README.md has the table):
+#   Nothing set      GitLab's own container registry: CI_REGISTRY, images at
+#                    $CI_REGISTRY_IMAGE/<image>:<tag>, login with the job's
+#                    CI_REGISTRY_USER / CI_REGISTRY_PASSWORD. No variable needed.
+#   REGISTRY_URL      Variable type. host[:port], no scheme, e.g.
+#                    registry.example.com. Must match the registry in
+#                    services/deploy's image: lines, or open_deploy_mr.py
+#                    finds nothing to bump. A private name that your router
+#                    does not resolve can be pinned in the runner
+#                    (host_aliases in the runner's Helm values).
+#   REGISTRY_PROJECT  Variable type. The namespace images are pushed under,
+#                    e.g. "library" (Harbor project, must already exist) or
+#                    "build" (zot path). Empty with REGISTRY_URL: registry root.
+#   REGISTRY_USER     Variable type. Account that pushes.
+#   REGISTRY_PASSWORD Variable type, masked. Its password or token
+#                    (REGISTRY_TOKEN is accepted as the same thing).
+#   HARBOR_URL, HARBOR_PROJECT, HARBOR_ROBOT_USER, HARBOR_ROBOT_TOKEN
+#                    The old names, still honoured when the REGISTRY_* ones
+#                    are unset, so an existing Harbor setup keeps working.
+#
+# Other CI/CD variables (Settings > CI/CD > Variables, protected):
 #   DEPLOY_API_TOKEN        Variable type, masked. Project access token
 #                           for services/deploy (Settings > Access
 #                           Tokens on that project), Developer role,
@@ -58,6 +65,23 @@
 #                           credential. Scope it to the repos it must
 #                           read and nothing else.
 #
+#   DEPLOY_READ_TOKEN       Variable type, masked. Read-only project access
+#                           token on services/deploy (Reporter, read_api),
+#                           used by the scheduled cve-scan to list which
+#                           images are pinned. Not DEPLOY_API_TOKEN on
+#                           purpose: a timer must not hold a token that can
+#                           open merge requests there.
+#
+# Optional, all with defaults:
+#   CVE_BACKEND       trivy (default) or harbor. Which scanner the daily
+#                     cve-scan uses, see .gitlab/ci/cve-scan.yml.
+#   TRIVY_SEVERITY    HIGH,CRITICAL by default, for trivy-check and the trivy
+#                     backend of cve-scan.
+#   TRIVY_FAIL_ON     e.g. CRITICAL: make trivy-check fail the pipeline (and
+#                     so hold back the deploy merge request) when an image
+#                     has a finding at that severity. Unset = report only.
+#   TRIVY_CHECK       "false" skips the build-time trivy-check job.
+#
 # All of the above are CI/CD variables, none of them are baked into this
 # file. README.md has the overall shape.
 
@@ -75,6 +99,9 @@ stages:
   - validate
   - detect
   - build
+  # Trivy on what was just pushed, before any merge request is opened.
+  # Report only unless TRIVY_FAIL_ON is set, see trivy-check below.
+  - check
   # Its own stage rather than a `needs:` on the build jobs. Either
   # build-and-push (a push) or rebuild (the manual lever) produces the
   # handover files, never both, and a manual job cannot be named in
@@ -115,8 +142,8 @@ workflow:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - when: never
 
-# Every job here needs k3s-build-runner specifically: LAN access to Harbor
-# and privileged pods for dind. Landing on services/deploy's k3s-runner
+# Every job here needs the build runner specifically: network access to the
+# registry and privileged pods for dind. Landing on services/deploy's k3s-runner
 # instead fails in ways that look like anything but a missing tag, so
 # this is a default rather than something to remember per job.
 default:
@@ -139,7 +166,7 @@ default:
 # The scripts below decide what gets built and what gets written to
 # services/deploy, and until this job existed the only way to exercise a
 # change to either was to push it to main - which is also the thing that
-# pushes to Harbor and opens merge requests there. stdlib unittest only,
+# pushes to the registry and opens merge requests there. stdlib unittest only,
 # no pytest, so this needs nothing installed beyond an interpreter.
 #
 # Runs on merge requests too, unlike everything below it. That is the
@@ -232,7 +259,7 @@ detect-changes:
 
 # Everything an image build needs before it can build anything: the
 # docker daemon, an SSH identity for the private submodule, a clean
-# submodule checkout, and a Harbor login. Shared by the automatic job
+# submodule checkout, and a registry login. Shared by the automatic job
 # and the manual rebuild below, so the two cannot drift.
 #
 # ghcr.io/example-org/build-ci-image (source: the ci-image/ submodule,
@@ -263,7 +290,7 @@ detect-changes:
       # to connect. Passing both together, confirmed locally, starts
       # clean and fast with no warning at all.
       command: ["--tls=false"]
-  # Serialises every job that pushes to Harbor. Two pushes landing
+  # Serialises every job that pushes to the registry. Two pushes landing
   # close together, or a manual rebuild fired while the automatic job
   # is mid-run, would otherwise race the same registry and the same
   # reused workspace.
@@ -273,7 +300,7 @@ detect-changes:
   # cancelling a superseded pipeline means the submodule bump it was
   # carrying is never built by anything, and the next pipeline's range
   # starts after it. Serialise, don't cancel.
-  resource_group: harbor-build
+  resource_group: registry-build
   variables:
     # No TLS between this job and its own dind sidecar, deliberately.
     # This isn't a shared daemon anyone else can reach - it's a
@@ -338,30 +365,30 @@ detect-changes:
     - rm -rf .git/modules
     - git submodule sync
     - git submodule update --init
+    # Registry login. scripts/registry.py picks the registry (REGISTRY_*,
+    # the old HARBOR_*, or GitLab's own) and fails with a readable message
+    # when something is missing. Two steps, so a failure is not swallowed
+    # by eval.
     - |
       set -eu
-      for v in HARBOR_URL HARBOR_PROJECT HARBOR_ROBOT_USER HARBOR_ROBOT_TOKEN; do
-        eval "val=\${$v:-}"
-        if [ -z "$val" ]; then
-          echo "$v is empty - see this file's header comment." >&2
-          exit 1
-        fi
-      done
-      echo "$HARBOR_ROBOT_TOKEN" | docker login "$HARBOR_URL" -u "$HARBOR_ROBOT_USER" --password-stdin
+      reg_env="$(python3 scripts/registry.py --export)"
+      eval "$reg_env"
+      echo "registry: $REGISTRY_REPO (from $REGISTRY_SOURCE)"
+      echo "$REGISTRY_PASSWORD" | docker login "$REGISTRY_URL" -u "$REGISTRY_USER" --password-stdin
     # A buildkit builder, so build-images.sh can keep a layer cache in
-    # Harbor itself. buildx's default "docker" driver cannot export a
+    # the registry itself. buildx's default "docker" driver cannot export a
     # registry cache at all, hence docker-container. Failure here is
     # not fatal: build-images.sh checks for a working builder and falls
     # back to a plain uncached build, so a missing or broken buildx
     # makes this pipeline slow rather than red.
     #
     # network=host: the builder is its own container inside dind and pushes
-    # to Harbor itself. On dind's network it would get Docker's generated
-    # /etc/hosts and miss the runner's host alias for HARBOR_URL;
+    # to the registry itself. On dind's network it would get Docker's generated
+    # /etc/hosts and miss the runner's host alias for the registry;
     # with host networking it shares dind's, which has it.
     - |
       if [ "${BUILD_CACHE:-true}" = "true" ]; then
-        docker buildx create --name harbor-cache --driver docker-container --driver-opt network=host --use >/dev/null 2>&1 \
+        docker buildx create --name registry-cache --driver docker-container --driver-opt network=host --use >/dev/null 2>&1 \
           || echo "buildx unavailable - builds will run uncached."
       fi
   after_script:
@@ -418,7 +445,7 @@ build-and-push:
 #   REBUILD_SUBMODULES="docs-site"          just that one
 #   REBUILD_SUBMODULES="docs-site dashboard"   several
 #   (unset)                              every registered submodule
-#   FORCE_REBUILD="true"                 also rebuild tags Harbor has
+#   FORCE_REBUILD="true"                 also rebuild tags the registry has
 #
 # FORCE_REBUILD is the one that needs thought. Tags here are the
 # submodule's own commit SHA, so without it a rebuild of unchanged
@@ -471,7 +498,7 @@ rebuild:
     # Not covered by .main_only - this job extends .image_build only - so
     # it needs the schedule guard itself. A scheduled pipeline still has
     # CI_COMMIT_BRANCH == main, and this is the job that force-rebuilds
-    # and overwrites Harbor tags. Manual means it would not fire on its
+    # and overwrites registry tags. Manual means it would not fire on its
     # own, but it has no business being offered on a CVE-scan pipeline.
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: never
@@ -479,10 +506,69 @@ rebuild:
       when: manual
       allow_failure: true
 
+# Trivy on the images build-and-push (or rebuild) just pushed, scanned
+# straight from the registry: no docker daemon, no pull, only the
+# registry credentials scripts/registry.py already resolves. Output is the
+# job log (top findings per image) and trivy-reports/*.json as artifacts.
+#
+# REPORT ONLY by default: allow_failure, so a finding shows as a warning
+# and the merge request still opens. Set TRIVY_FAIL_ON=CRITICAL (or
+# CRITICAL,HIGH) and the job fails instead, which stops the pipeline
+# before open-deploy-mr: the images are already in the registry, but
+# nothing proposes to deploy them. TRIVY_CHECK=false skips the job.
+#
+# aquasec/trivy rather than build-ci-image, which has no trivy. That image
+# is alpine without python, and the two small scripts here are python, so
+# it adds python3 on start (apk, a few seconds). If you would rather not
+# depend on a mirror at job time, bake trivy into your CI image and point
+# `image:` at it. Version is pinned on purpose: check
+# https://github.com/aquasecurity/trivy/releases and its security
+# advisories before bumping or first use.
+#
+# The vulnerability database comes from ghcr.io, which rate limits; it is
+# kept in the CI cache (TRIVY_CACHE_DIR). A Kubernetes executor needs
+# distributed cache configured on the runner for that to persist.
+trivy-check:
+  stage: check
+  image:
+    name: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+    entrypoint: [""]
+  # Not waiting on a manual job: stage order does that, like open-deploy-mr,
+  # and `dependencies` collects artifacts from whichever builder ran.
+  dependencies:
+    - build-and-push
+    - rebuild
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+    TRIVY_CACHE_DIR: "$CI_PROJECT_DIR/.trivycache"
+  timeout: 20m
+  cache:
+    key: trivy-db
+    paths:
+      - .trivycache/
+  before_script:
+    - apk add --no-cache python3
+  script:
+    - sh scripts/trivy-check.sh built_images.env
+  artifacts:
+    when: always
+    paths:
+      - trivy-reports/
+    expire_in: 1 week
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $TRIVY_CHECK == "false"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $TRIVY_FAIL_ON'
+      allow_failure: false
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      allow_failure: true
+
 # Opens/updates a merge request on services/deploy bumping whichever
 # stack's compose file already points at the image(s) just pushed.
 # Never creates a new stack there and never touches a compose file that
-# isn't already pointing at this exact Harbor image path - see
+# isn't already pointing at this exact registry image path - see
 # scripts/open_deploy_mr.py and README.md's naming convention.
 #
 # A human still merges that MR - this job's own reach ends at opening
@@ -494,7 +580,7 @@ open-deploy-mr:
   image: python:3.12-slim
   # Writes branches and merge requests on another project. Two of these
   # running at once would race the same build/<name> branch, so they
-  # serialise - a separate group from harbor-build, since this job
+  # serialise - a separate group from registry-build, since this job
   # touches no registry and there's no reason for it to queue behind a
   # long image build.
   resource_group: deploy-mr
@@ -502,7 +588,7 @@ open-deploy-mr:
   # producers of built_images.env / built_submodules.tsv are listed
   # here, and a job that didn't run simply contributes no artifacts.
   # Listing only build-and-push meant a manual rebuild pushed new images
-  # to Harbor and then opened nothing: the one path where you are
+  # to the registry and then opened nothing: the one path where you are
   # already recovering from something was the one where the handover
   # silently stopped.
   dependencies:

@@ -23,6 +23,31 @@
 # /etc/rancher/k3s/k3s.yaml (root only). To use it from your workstation,
 # copy it and replace 127.0.0.1 with a server's address.
 #
+# Registry mirror and cache (OPTIONAL, all commented out). Two separate
+# places pull images, and they are configured separately:
+#
+#   a) The job pods themselves (`image:` and service images such as
+#      docker:dind): pulled by the kubelet through the k3s node's containerd.
+#      Mirror those once for the whole cluster in k3s's registries.yaml
+#      (k3s_registry_mirrors in roles/k3s, pointing at zot, and/or
+#      k3s_embedded_registry for peer to peer sharing between nodes). Nothing
+#      to set in this file.
+#
+#   b) What a build pulls INSIDE dind (the FROM lines of the Dockerfiles it
+#      builds): that is the dind daemon's own pull, not the node's. Give the
+#      dind service a mirror in the pipeline that uses it, for example in
+#      build/.gitlab-ci.yml's dind service:
+#
+#        command: ["--tls=false", "--registry-mirror=http://192.168.1.65:5000"]
+#
+#      Caveat: Docker's registry-mirror only applies to Docker Hub, and
+#      expects the mirror to serve Docker Hub's images at its root. zot's
+#      sync config in roles/zot keeps docker.io under /docker.io, so
+#      this flag does NOT work against that layout as is. Either write the
+#      prefixed names in your Dockerfiles (FROM 192.168.1.65:5000/docker.io/library/node:22),
+#      or run a second plain mirror for dind. Plain HTTP also needs
+#      "--insecure-registry=192.168.1.65:5000" on the daemon. Untested here.
+#
 # Not verified against a live cluster by the author of this sample:
 # check the chart's values against your chart version
 # (`helm show values gitlab/gitlab-runner`).

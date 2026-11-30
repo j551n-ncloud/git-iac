@@ -1,0 +1,20 @@
+---
+# Inside a VM from proxmox_vm: let cloud-init finish (it holds apt) and run
+# the QEMU guest agent, so Proxmox sees its IP and can shut it down cleanly.
+- name: Wait for cloud-init to finish
+  ansible.builtin.command: cloud-init status --wait
+  register: vm_ci
+  changed_when: false
+  failed_when: vm_ci.rc not in [0, 2]   # 2: done, with recoverable errors
+
+- name: QEMU guest agent
+  ansible.builtin.apt:
+    name: qemu-guest-agent
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: QEMU guest agent is running
+  ansible.builtin.systemd_service:
+    name: qemu-guest-agent
+    state: started

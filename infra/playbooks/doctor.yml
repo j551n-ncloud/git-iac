@@ -1,0 +1,250 @@
+---
+# Read-only pre-flight for inventory lines: would bin/kickstart work, and
+# what needs root afterwards? Only GET calls to the Proxmox API, ping/ARP
+# and local file reads. Creates, changes and SSHes into nothing, so it is
+# safe anywhere, CI included.
+#
+#   bin/kickstart <host> --doctor        one host (kickstart runs it first anyway)
+#   bin/kickstart --doctor               every LXC in the inventory
+#   ansible-playbook playbooks/doctor.yml -e @.proxmox.json --limit <host>
+#
+# Each check prints PASS, WARN or FAIL. Only FAIL fails the play. Steps an
+# API token can't do (feature flags other than nesting) are listed at the
+# end as `pct set` commands to run as root on the node.
+
+- name: Doctor
+  hosts: all:!proxmox_nodes:!vms
+  connection: local
+  gather_facts: false
+  vars:
+    doc_headers:
+      Authorization: "PVEAPIToken={{ proxmox_api_token_id }}={{ proxmox_api_token_secret }}"
+    doc_certs: "{{ proxmox_api_validate_certs | default(false) }}"
+    doc_tmpl_storage: "{{ lxc_template.split(':')[0] }}"
+    doc_features: "{{ lxc_features.split(',') | map('trim') | reject('equalto', '') | list }}"
+    doc_root_features: "{{ doc_features | reject('match', '^nesting=') | list }}"
+    doc_snapshot_types: [lvmthin, zfspool, btrfs, rbd]
+    doc_deploy_host_vars: "{{ playbook_dir }}/../../deploy/inventory/host_vars/{{ inventory_hostname }}.yml"
+    # What creating an LXC needs, the same list as provision.yml's header.
+    doc_needed:
+      - path: "/vms/{{ proxmox_vmid }}"
+        privs: [VM.Allocate, VM.Audit, VM.Config.CPU, VM.Config.Memory, VM.Config.Disk, VM.Config.Network, VM.Config.Options, VM.PowerMgmt]
+      - path: "/storage/{{ lxc_storage }}"
+        privs: [Datastore.AllocateSpace]
+      - path: "/storage/{{ doc_tmpl_storage }}"
+        privs: [Datastore.Audit]
+      - path: "/sdn/zones/localnetwork/{{ lxc_bridge }}"
+        privs: [SDN.Use]
+      - path: "/nodes/{{ proxmox_node }}"
+        privs: [Sys.Audit]
+    doc_perm_urls: >-
+      {% set out = [] %}{% for n in doc_needed %}{% set _ = out.append({'key': 'perm_' ~ loop.index0, 'url': 'access/permissions?path=' ~ n.path}) %}{% endfor %}{{ out }}
+    # Rights on / that kickstart never needs.
+    doc_admin_privs: [Sys.Modify, Permissions.Modify, User.Modify, Realm.Allocate, Datastore.Allocate]
+  tasks:
+    - name: "{{ inventory_hostname }} | Inventory line and API settings are complete"
+      ansible.builtin.assert:
+        quiet: true
+        that:
+          - proxmox_api_url | default('') | length > 0
+          - proxmox_api_token_id | default('') | length > 0
+          - proxmox_api_token_secret | default('') | length > 0
+          - proxmox_node is defined
+          - proxmox_vmid is defined
+          - ansible_host is match('^\d+\.\d+\.\d+\.\d+$')
+        fail_msg: >-
+          FAIL {{ inventory_hostname }}: needs proxmox_node, proxmox_vmid and a
+          static ansible_host on its inventory line, and -e @.proxmox.json.
+
+    - name: "{{ inventory_hostname }} | Read the cluster (GET only)"
+      ansible.builtin.uri:
+        url: "{{ proxmox_api_url }}/api2/json/{{ item.url }}"
+        headers: "{{ doc_headers }}"
+        validate_certs: "{{ doc_certs }}"
+        timeout: 30
+      loop: >-
+        {{ [
+          {'key': 'vms', 'url': 'cluster/resources?type=vm'},
+          {'key': 'perm_root', 'url': 'access/permissions?path=/'},
+          {'key': 'tmpl', 'url': 'nodes/' ~ proxmox_node ~ '/storage/' ~ doc_tmpl_storage ~ '/content?content=vztmpl'},
+          {'key': 'storage', 'url': 'storage/' ~ lxc_storage},
+          {'key': 'storage_status', 'url': 'nodes/' ~ proxmox_node ~ '/storage/' ~ lxc_storage ~ '/status'},
+          {'key': 'network', 'url': 'nodes/' ~ proxmox_node ~ '/network'},
+          {'key': 'node', 'url': 'nodes/' ~ proxmox_node ~ '/status'}
+        ] + doc_perm_urls }}
+      loop_control:
+        label: "{{ item.key }}"
+      register: doc_raw
+      failed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: "{{ inventory_hostname }} | Collect the answers"
+      ansible.builtin.set_fact:
+        doc_api: >-
+          {{ doc_api | default({}) | combine({item.item.key: {
+               'status': item.status | default(-1),
+               'data': item.json.data if (item.json is defined and item.json is mapping and 'data' in item.json) else none,
+               'msg': (item.json.message | default('') if item.json is defined and item.json is mapping else '') or item.msg | default('')}}) }}
+      loop: "{{ doc_raw.results }}"
+      loop_control:
+        label: "{{ item.item.key }}"
+      no_log: true
+
+    - name: "{{ inventory_hostname }} | Work out what exists"
+      ansible.builtin.set_fact:
+        doc_existing: "{{ (doc_api.vms.data or []) | selectattr('vmid', 'equalto', proxmox_vmid | int) | first | default({}) }}"
+        doc_name_taken_by: >-
+          {{ (doc_api.vms.data or []) | selectattr('name', 'defined') | selectattr('name', 'equalto', inventory_hostname)
+             | rejectattr('vmid', 'equalto', proxmox_vmid | int) | map(attribute='vmid') | list }}
+
+    - name: "{{ inventory_hostname }} | Read the existing LXC's config"
+      ansible.builtin.uri:
+        url: "{{ proxmox_api_url }}/api2/json/nodes/{{ doc_existing.node }}/lxc/{{ proxmox_vmid }}/config"
+        headers: "{{ doc_headers }}"
+        validate_certs: "{{ doc_certs }}"
+        timeout: 30
+      register: doc_config
+      failed_when: false
+      check_mode: false
+      no_log: true
+      when: doc_existing.type | default('') == 'lxc' and doc_existing.name | default('') == inventory_hostname
+
+    # ICMP may be filtered, so a MAC in the ARP/neighbour table counts too.
+    # macOS ping -W is milliseconds, Linux ping -W is seconds.
+    - name: "{{ inventory_hostname }} | Is the address in use?"
+      ansible.builtin.shell: |
+        ip={{ ansible_host }}
+        if [ "$(uname)" = Darwin ]; then ping -c 1 -t 1 "$ip" >/dev/null 2>&1 && { echo ping; exit 0; }
+        else ping -c 1 -W 1 "$ip" >/dev/null 2>&1 && { echo ping; exit 0; }; fi
+        { arp -n "$ip" 2>/dev/null; ip neigh show "$ip" 2>/dev/null; } | grep -qiE '([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}' && { echo arp; exit 0; }
+        echo free
+      register: doc_ip_probe
+      changed_when: false
+      check_mode: false
+      when: doc_existing == {}
+
+    - name: "{{ inventory_hostname }} | Addresses held by commented-out inventory lines"
+      ansible.builtin.shell: >-
+        grep -hE '^[[:space:]]*#.*ansible_host={{ ansible_host | regex_escape }}([[:space:]]|$)'
+        {{ inventory_dir }}/0* | awk '{print $2}' || true
+      register: doc_ip_commented
+      changed_when: false
+      check_mode: false
+
+    - name: "{{ inventory_hostname }} | Read the deploy repo host_vars, if checked out next to infra"
+      ansible.builtin.set_fact:
+        doc_deploy_stacks: >-
+          {{ (lookup('ansible.builtin.file', doc_deploy_host_vars) | from_yaml).stacks | default([]) | map(attribute='name') | list
+             if doc_deploy_host_vars is file else none }}
+
+    - name: "{{ inventory_hostname }} | Run the checks"
+      ansible.builtin.set_fact:
+        doc_new: "{{ doc_existing == {} }}"
+        doc_checks: "{{ doc_c_vmid + doc_c_features + doc_c_perms + doc_c_template + doc_c_storage + doc_c_bridge + doc_c_ip + doc_c_groups + doc_c_ram }}"
+        doc_root_steps: >-
+          {{ (['on ' ~ (doc_existing.node | default(proxmox_node)) ~ ': pct set ' ~ proxmox_vmid ~ ' --features ' ~ lxc_features ~ ' && pct reboot ' ~ proxmox_vmid])
+             if new and doc_root_features | length > 0 else [] }}
+      vars:
+        new: "{{ doc_existing == {} }}"
+        cfg: "{{ doc_config.json.data | default({}) if doc_config.json is defined and doc_config.json is mapping else {} }}"
+        cfg_features: "{{ (cfg.features | default('')).split(',') | map('trim') | reject('equalto', '') | sort | list }}"
+        doc_features_drift: "{{ not new and doc_config.status | default(0) == 200 and cfg_features != (doc_features | sort | list) }}"
+        st: "{{ doc_api.storage.data or {} }}"
+        ss: "{{ doc_api.storage_status.data or {} }}"
+        used_pct: "{{ ((ss.used | default(0) | float) / (ss.total | default(1) | float) * 100) | round(0) | int }}"
+        free_gb: "{{ ((ss.avail | default(0) | float) / 2**30) | round(0) | int }}"
+        bridges: "{{ (doc_api.network.data or []) | selectattr('type', 'in', ['bridge', 'OVSBridge']) | map(attribute='iface') | list }}"
+        node_avail_mb: "{{ (((doc_api.node.data or {}).memory | default({})).available | default(((doc_api.node.data or {}).memory | default({})).free | default(0)) | float / 2**20) | round(0) | int }}"
+        dup_hosts: "{{ groups['all'] | reject('equalto', inventory_hostname) | map('extract', hostvars) | selectattr('ansible_host', 'defined') | selectattr('ansible_host', 'equalto', ansible_host) | map(attribute='inventory_hostname') | list }}"
+        missing_privs: >-
+          {% set out = [] %}{% for n in doc_needed %}{% set have = ((doc_api['perm_' ~ loop.index0].data or {}))[n.path] | default({}) %}{% for p in n.privs %}{% if p not in have %}{% set _ = out.append(p ~ ' on ' ~ n.path) %}{% endif %}{% endfor %}{% endfor %}{{ out }}
+        doc_c_vmid: >-
+          {{ [{'level': 'FAIL', 'check': 'vmid/name', 'msg': 'cannot read the cluster: HTTP ' ~ doc_api.vms.status ~ ' ' ~ doc_api.vms.msg}] if doc_api.vms.status != 200
+             else [{'level': 'FAIL', 'check': 'vmid/name', 'msg': 'vmid ' ~ proxmox_vmid ~ ' is ' ~ doc_existing.type ~ ' "' ~ doc_existing.name | default('') ~ '" on ' ~ doc_existing.node}]
+               if not new and (doc_existing.name | default('') != inventory_hostname or doc_existing.type != 'lxc')
+             else [{'level': 'FAIL', 'check': 'vmid/name', 'msg': 'name already used by vmid ' ~ doc_name_taken_by | join(', ')}] if doc_name_taken_by | length > 0
+             else [{'level': 'WARN', 'check': 'vmid/name', 'msg': 'exists on ' ~ doc_existing.node ~ ', inventory says ' ~ proxmox_node}] if not new and doc_existing.node != proxmox_node
+             else [{'level': 'PASS', 'check': 'vmid/name', 'msg': 'exists (vmid ' ~ proxmox_vmid ~ ' on ' ~ doc_existing.node ~ ', ' ~ doc_existing.status ~ '), kickstart only compares it'}] if not new
+             else [{'level': 'PASS', 'check': 'vmid/name', 'msg': 'vmid ' ~ proxmox_vmid ~ ' and name are free, would be created on ' ~ proxmox_node}] }}
+        doc_c_features: >-
+          {{ ([{'level': 'WARN', 'check': 'features', 'msg': (doc_root_features | join(',')) ~ ' needs root@pam: created with nesting only, see the root steps below'}]
+                if new and doc_root_features | length > 0
+              else [{'level': 'WARN', 'check': 'features', 'msg': 'LXC has "' ~ cfg_features | join(',') ~ '", inventory says "' ~ lxc_features ~ '": put lxc_features=' ~ cfg_features | join(',') ~ ' on its line, unless the LXC is what is wrong'}]
+                if doc_features_drift
+              else [{'level': 'PASS', 'check': 'features', 'msg': lxc_features}])
+             + ([{'level': 'WARN', 'check': 'features', 'msg': 'privileged container: Proxmox may refuse it for an API token (the k3s nodes were made by hand)'}]
+                if new and not lxc_unprivileged | bool else []) }}
+        doc_c_perms: >-
+          {{ ([{'level': 'FAIL', 'check': 'token', 'msg': 'missing ' ~ missing_privs | join(', ')}] if new and missing_privs | length > 0
+              else [{'level': 'PASS', 'check': 'token', 'msg': 'may create this LXC'}] if new else []) }}
+        doc_c_template: >-
+          {{ [] if not new
+             else [{'level': 'PASS', 'check': 'template', 'msg': lxc_template}] if lxc_template in ((doc_api.tmpl.data or []) | map(attribute='volid') | list)
+             else [{'level': 'FAIL', 'check': 'template', 'msg': lxc_template ~ ' not found on ' ~ proxmox_node ~ ' (HTTP ' ~ doc_api.tmpl.status ~ ', there: ' ~ ((doc_api.tmpl.data or []) | map(attribute='volid') | join(', ') or 'nothing') ~ ')'}] }}
+        doc_c_storage: >-
+          {{ [{'level': 'FAIL' if new else 'WARN', 'check': 'storage', 'msg': lxc_storage ~ ' not readable on ' ~ proxmox_node ~ ': HTTP ' ~ doc_api.storage_status.status ~ ' ' ~ doc_api.storage_status.msg}]
+               if doc_api.storage_status.status != 200 or doc_api.storage.status != 200
+             else [{'level': 'PASS', 'check': 'storage', 'msg': lxc_storage ~ ' is ' ~ st.type ~ ', no snapshots, skipped on purpose (proxmox_snapshot_skip)'}]
+               if st.type not in doc_snapshot_types and proxmox_snapshot_skip | default(false) | bool
+             else [{'level': 'FAIL' if new else 'WARN', 'check': 'storage', 'msg': lxc_storage ~ ' is ' ~ st.type ~ ', which cannot snapshot (patch.yml and deploy fail closed)'}]
+               if st.type not in doc_snapshot_types
+             else [{'level': 'FAIL', 'check': 'storage', 'msg': lxc_storage ~ ' does not take container disks (content: ' ~ st.content | default('') ~ ')'}]
+               if new and 'rootdir' not in (st.content | default('')).split(',')
+             else [{'level': 'FAIL', 'check': 'storage', 'msg': lxc_storage ~ ' is not active on ' ~ proxmox_node}]
+               if not (ss.active | default(0) | int == 1 and ss.enabled | default(1) | int == 1)
+             else [{'level': 'FAIL', 'check': 'storage', 'msg': lxc_storage ~ ' has ' ~ free_gb ~ ' GB free, needs ' ~ lxc_disk_gb}]
+               if new and free_gb | int < lxc_disk_gb | int
+             else [{'level': 'WARN', 'check': 'storage', 'msg': lxc_storage ~ ' on ' ~ proxmox_node ~ ' is ' ~ used_pct ~ '% full (' ~ free_gb ~ ' GB free), snapshots need room'}]
+               if used_pct | int > 85
+             else [{'level': 'PASS', 'check': 'storage', 'msg': lxc_storage ~ ' ' ~ st.type ~ ', ' ~ free_gb ~ ' GB free (' ~ used_pct ~ '% used)'}] }}
+        doc_c_bridge: >-
+          {{ [] if not new
+             else [{'level': 'PASS', 'check': 'bridge', 'msg': lxc_bridge}] if lxc_bridge in bridges
+             else [{'level': 'FAIL', 'check': 'bridge', 'msg': lxc_bridge ~ ' not on ' ~ proxmox_node ~ ' (there: ' ~ (bridges | join(', ') or 'none readable, HTTP ' ~ doc_api.network.status) ~ ')'}] }}
+        doc_c_ip: >-
+          {{ ([{'level': 'FAIL', 'check': 'address', 'msg': ansible_host ~ ' is also on the line of ' ~ dup_hosts | join(', ')}] if dup_hosts | length > 0 else [])
+             + ([{'level': 'WARN', 'check': 'address', 'msg': ansible_host ~ ' is held by the commented-out line ' ~ doc_ip_commented.stdout_lines | join(', ')}] if doc_ip_commented.stdout_lines | length > 0 else [])
+             + ([{'level': 'FAIL', 'check': 'address', 'msg': ansible_host ~ ' is in use (' ~ doc_ip_probe.stdout ~ ')'}] if new and doc_ip_probe.stdout | default('') in ['ping', 'arp'] else [])
+             + ([{'level': 'PASS', 'check': 'address', 'msg': ansible_host ~ (' is free' if new else '')}]
+                if dup_hosts | length == 0 and not (new and doc_ip_probe.stdout | default('') in ['ping', 'arp']) else []) }}
+        doc_c_groups: >-
+          {{ ([{'level': 'PASS', 'check': 'groups', 'msg': 'in [base]' ~ ('' if doc_deploy_stacks is not none else ', stacks not checked (no the deploy repo next to infra)')}] if 'base' in group_names
+              else [{'level': 'WARN', 'check': 'groups', 'msg': 'not in [base]: base.yml, patch.yml and the updates report skip it'}])
+             + ([] if doc_deploy_stacks is none or doc_deploy_stacks | length == 0
+                else [{'level': 'FAIL', 'check': 'groups', 'msg': 'has stacks in the deploy repo (' ~ doc_deploy_stacks | join(', ') ~ ') but is not in [' ~ (['docker_hosts', 'managed'] | reject('in', group_names) | join('], [')) ~ ']'}]
+                  if not ('docker_hosts' in group_names and 'managed' in group_names)
+                else [{'level': 'PASS', 'check': 'groups', 'msg': 'stacks ' ~ doc_deploy_stacks | join(', ') ~ ', in [docker_hosts] and [managed]'}]) }}
+        doc_c_ram: >-
+          {{ [] if not new
+             else [{'level': 'PASS', 'check': 'node RAM', 'msg': proxmox_node ~ ' has ' ~ node_avail_mb ~ ' MB available, needs ' ~ lxc_memory}] if node_avail_mb | int >= lxc_memory | int
+             else [{'level': 'WARN', 'check': 'node RAM', 'msg': proxmox_node ~ ' has ' ~ node_avail_mb ~ ' MB available, the LXC gets ' ~ lxc_memory}] }}
+
+    - name: "{{ inventory_hostname }} | Result"
+      ansible.builtin.debug:
+        msg: >-
+          {{ [inventory_hostname ~ ' (vmid ' ~ proxmox_vmid ~ ', ' ~ ('new' if doc_new else 'exists') ~ ')']
+             + (doc_checks | map(attribute='level') | zip(doc_checks | map(attribute='check'), doc_checks | map(attribute='msg'))
+                | map('join', '|') | map('regex_replace', '^([^|]*)\|([^|]*)\|(.*)$', '\1  \2: \3') | list) }}
+
+    - name: Token rights on / (once)
+      ansible.builtin.debug:
+        msg: >-
+          {{ ('WARN  token: holds ' ~ admin | join(', ') ~ ' on /, far more than kickstart needs (see provision.yml header)')
+             if admin | length > 0 else 'PASS  token: no admin rights on /' }}
+      vars:
+        admin: "{{ doc_admin_privs | select('in', (doc_api.perm_root.data or {})['/'] | default({})) | list }}"
+      run_once: true
+
+    - name: Run as root after the create
+      ansible.builtin.debug:
+        msg: "{{ ansible_play_hosts | map('extract', hostvars, 'doc_root_steps') | select | flatten | list }}"
+      run_once: true
+      when: ansible_play_hosts | map('extract', hostvars, 'doc_root_steps') | select | flatten | list | length > 0
+
+    - name: "{{ inventory_hostname }} | No FAIL"
+      ansible.builtin.assert:
+        quiet: true
+        that: doc_checks | selectattr('level', 'equalto', 'FAIL') | list | length == 0
+        fail_msg: >-
+          {{ inventory_hostname }}: {{ doc_checks | selectattr('level', 'equalto', 'FAIL') | map(attribute='msg') | join('; ') }}

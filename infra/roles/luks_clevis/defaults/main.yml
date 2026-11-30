@@ -1,0 +1,24 @@
+---
+# Data disks encrypted with LUKS2 and unlocked at boot by Clevis against
+# Tang. Per host, in host_vars:
+#
+# luks_devices:
+#   - device: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1   # by-id, never sdX
+#     name: data1                    # /dev/mapper/data1
+#     fs: ext4
+#     mountpoint: /mnt/data1
+#     tang_url: http://<tang host>
+#     tang_thp: <thumbprint>         # optional, pins the Tang key (tang role prints it)
+luks_devices: []
+
+# Formatting a device needs this AND a device without any signature
+# (no filesystem, partition table, RAID or LUKS header). The format tasks
+# carry the tag luks_format: --skip-tags luks_format never formats.
+luks_format: false
+
+# The passphrase key slot, the fallback when Tang is gone. From vault.
+luks_passphrase: "{{ vault_luks_passphrase | default('') }}"
+
+# Seconds systemd-cryptsetup waits for Clevis before giving up on a volume.
+# nofail keeps the boot going either way.
+luks_unlock_timeout: 120

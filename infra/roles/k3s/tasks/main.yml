@@ -31,12 +31,14 @@
   no_log: true
   notify: Restart k3s
 
-- name: registries.yaml (only with k3s_registry_mirrors)
+- name: registries.yaml (only with mirrors, configs or the embedded registry)
   ansible.builtin.template:
     src: registries.yaml.j2
     dest: /etc/rancher/k3s/registries.yaml
     mode: "0644"
-  when: k3s_registry_mirrors | length > 0
+  when: >-
+    k3s_registry_mirrors | length > 0 or k3s_registry_configs | length > 0
+    or k3s_embedded_registry | bool
   notify: Restart k3s
 
 - name: Installed k3s version

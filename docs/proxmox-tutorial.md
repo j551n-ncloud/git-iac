@@ -3,7 +3,9 @@
 From an empty Proxmox to a GitLab runner that deploys your stacks, using
 the [`infra/`](../infra) repo of this project. The default path is **one
 LXC as GitLab runner**. A three-node k3s runner cluster is an optional,
-heavier second path (section 8).
+heavier second path (section 9). Between the runner and the app hosts it
+sets up where the images live (section 5): GitLab's own registry by default,
+or optionally your own zot.
 
 > **What is verified, honestly.** The author of this sample could not run
 > it against a real Proxmox while writing it. What was checked: inventory
@@ -14,6 +16,16 @@ heavier second path (section 8).
 > the Helm values. The roles other than `gitlab_runner` come from a
 > working private setup; expect to fix small things on the first run and
 > use `--check` and snapshots as your safety net.
+>
+> Everything about registries and CVE scanning is newer and checked less:
+> the `zot` role and `registry.yml` (syntax-checked, templates rendered and
+> the generated `config.json` parsed, never started against a real zot, and
+> its config keys follow zot's docs but were never run), the k3s
+> embedded registry mirror and `k3s_registry_mirrors` (syntax-checked and
+> rendered, never run in a cluster), the Trivy CI jobs (the YAML parses and
+> the scripts are unit-tested against a stub `trivy`, but the jobs have not
+> run in a real pipeline). The registry selection logic and the Trivy
+> result mapping are covered by the unit tests in `build/tests`.
 
 ```mermaid
 flowchart LR
@@ -24,6 +36,7 @@ flowchart LR
   boot["bootstrap<br/>deploy user + key"]
   base["base<br/>packages, updates, docker"]
   runner["runner.yml<br/>gitlab-runner LXC<br/>(default)"]
+  reg["registry<br/>GitLab built-in (default)<br/>or zot via registry.yml"]
   k3s["proxmox.yml + k3s.yml<br/>+ helm chart<br/>(optional)"]
   dep["deploy repo<br/>reads this inventory,<br/>stacks on app hosts"]
 
@@ -32,6 +45,8 @@ flowchart LR
   base -->|ci_runner| runner
   base -->|platform_k3s| k3s
   base -->|services_apps| dep
+  runner -->|build pushes images| reg
+  reg -.->|pulled at deploy time| dep
   runner -->|runs pipelines| dep
   k3s -->|runs pipelines| dep
 ```
@@ -92,7 +107,7 @@ curl -sk -H "Authorization: PVEAPIToken=$(jq -r .proxmox_api_token_id .proxmox.j
   "$(jq -r .proxmox_api_url .proxmox.json)/api2/json/version"
 ```
 
-If creating a privileged container (k3s, section 8) is answered with a
+If creating a privileged container (k3s, section 9) is answered with a
 403, that is the Proxmox rule that some container features are
 `root@pam` only; see the script header. The same rule covers `keyctl`,
 which is why `lxc_features` defaults to `nesting=1` (enough for Docker).
@@ -193,7 +208,142 @@ the runner's own host can kill the job that is doing it.
 If `apt update` complains that GitLab's repo has no `trixie` suite, set
 `gitlab_runner_apt_suite: bookworm` in `ci_runner/vars.yml`.
 
-## 5. App hosts
+## 5. A registry for your images
+
+The build pipeline (`build/`) pushes the images it builds somewhere, the
+deploy repo pins them by that name, and the app hosts pull them from it.
+Pick one.
+
+### Option A: GitLab's built-in registry (default, nothing to install)
+
+If your GitLab has the container registry enabled (gitlab.com does, a
+self-hosted one needs `registry_external_url`), do nothing. With no
+registry variable set, the build job pushes to the project's own registry:
+
+```
+registry.gitlab.example.com/<group>/<project>/<image>:<tag>
+```
+
+logging in with the job's own credentials (`CI_REGISTRY_USER`,
+`CI_REGISTRY_PASSWORD`). Point the `image:` lines in the deploy repo at
+that path, and let the app hosts log in with a deploy token that has
+`read_registry` (Settings > Repository > Deploy tokens) if the project is
+private.
+
+### Option B: zot (pull-through cache, own registry)
+
+[zot](https://zotregistry.dev) is a small OCI registry. Run it on its own
+LXC when you want a registry that is not tied to GitLab, or a local cache
+so hosts and k3s nodes pull `docker.io` and `ghcr.io` images over the LAN
+(and keep working when Docker Hub rate limits you). It is optional and
+costs one more LXC.
+
+1. Uncomment `registry1` in `inventory/02-services` (group
+   `services_registry`), set a free address, and create it:
+
+   ```
+   bin/kickstart registry1
+   ```
+2. Create the push user. zot wants a bcrypt htpasswd line, which goes into
+   vault like the runner token:
+
+   ```
+   cp inventory/group_vars/services_registry/vault_zot.yml.example \
+      inventory/group_vars/services_registry/vault_zot.yml
+   ansible-vault encrypt_string --vault-password-file .vault_pass.txt \
+      --name vault_zot_htpasswd "$(htpasswd -nbB build 'PASSWORD')"
+   ```
+
+   Paste the output over the placeholder (the file is gitignored).
+3. Run the role (Docker, a config rendered from `roles/zot`, a systemd
+   unit around the pinned image):
+
+   ```
+   ansible-playbook playbooks/registry.yml --vault-password-file .vault_pass.txt --check
+   ansible-playbook playbooks/registry.yml --vault-password-file .vault_pass.txt
+   ```
+
+   Set `zot_image` to a current release first (see the role's defaults,
+   the pinned version is unchecked).
+4. TLS or not. With `zot_tls_cert` and `zot_tls_key` empty, zot serves
+   **plain HTTP**. On a LAN you control that is the simple choice, but
+   logins and images are then readable on the wire, and every client has
+   to be told to accept it: `"insecure-registries": ["registry1:5000"]` in
+   a Docker host's `/etc/docker/daemon.json`, an `http://` endpoint in k3s's
+   `registries.yaml`, `TRIVY_INSECURE=true` for Trivy. Use certificates
+   (`zot_tls_cert`, `zot_tls_key`) for anything beyond that LAN.
+
+Use it in two ways, or both:
+
+- **As the push registry.** In the build project's CI/CD variables set
+  `REGISTRY_URL=registry1.example.com:5000`, `REGISTRY_PROJECT=build`,
+  `REGISTRY_USER=build` and `REGISTRY_PASSWORD` (the password you hashed
+  above). Images then are `registry1.example.com:5000/build/<image>:<tag>`,
+  and the deploy repo's `image:` lines use that path.
+- **As a pull-through cache.** The role's `sync` extension is configured
+  as on-demand for `docker.io` and `ghcr.io`: the first pull of
+  `registry1.example.com:5000/docker.io/library/alpine:3.20` fetches it from
+  Docker Hub, later pulls come from zot's disk. Hosts can use the prefixed
+  name directly in compose files and Dockerfiles. For k3s, mirror
+  `docker.io` and `ghcr.io` to it so existing image names keep working:
+
+  ```yaml
+  # infra/roles/k3s/defaults/main.yml or a group_vars override
+  k3s_registry_mirrors:
+    docker.io:
+      endpoint: ["http://192.168.1.65:5000"]
+      rewrite: {"^(.*)$": "docker.io/$1"}
+    ghcr.io:
+      endpoint: ["http://192.168.1.65:5000"]
+      rewrite: {"^(.*)$": "ghcr.io/$1"}
+  ```
+
+  Docker's own `registry-mirrors` does not fit this layout (it only
+  covers Docker Hub and expects the images at the mirror's root), so the
+  docker daemons on app hosts and in dind use the prefixed names instead.
+  `infra/k3s/gitlab-runner.values.yaml.example` has the caveats for build pods.
+
+If the k3s runner path (section 9) is in use, `k3s_embedded_registry: true`
+additionally lets the nodes share pulled images with each other over the
+cluster network (k3s's embedded registry mirror, built on Spegel). It is off
+by default, needs port 5001 between the nodes, and complements zot rather
+than replacing it: zot caches from the internet, this shares between nodes.
+
+### Harbor
+
+The author's own setup runs [Harbor](https://goharbor.io) (it has per-project
+robot accounts, replication and a built-in Trivy scan). It is not part of
+this repo's infra and nothing here requires it, but the old variables
+`HARBOR_URL`, `HARBOR_PROJECT`, `HARBOR_ROBOT_USER` and `HARBOR_ROBOT_TOKEN`
+still work as fallbacks: the build pipeline uses them when no `REGISTRY_*`
+variable is set, and `CVE_BACKEND=harbor` reads Harbor's own scan results.
+An existing Harbor setup needs no change.
+
+### CVE scanning
+
+Two things check the images for known vulnerabilities, both with
+[Trivy](https://trivy.dev):
+
+- **At build time**, `trivy-check` runs right after the images are pushed
+  and scans them straight from the registry. It is **report only** by
+  default: findings show in the job log and as JSON artifacts, the pipeline
+  still opens the deploy merge request. Set the CI/CD variable
+  `TRIVY_FAIL_ON=CRITICAL` to make it fail instead, which stops the pipeline
+  before the merge request. `TRIVY_SEVERITY` (default `HIGH,CRITICAL`) picks
+  what is reported.
+- **Daily**, `cve-scan` (schedule `SCHEDULE_TASK=cve-scan`) opens one GitLab
+  issue per affected image and closes it when the image is clean. The default
+  backend, `CVE_BACKEND=trivy`, lists the images the deploy repo has pinned
+  and runs Trivy on each one from the registry, so it works with any
+  registry above. `CVE_BACKEND=harbor` reads Harbor's own scan results over
+  its API instead and needs Harbor.
+
+Both run in a pinned `aquasec/trivy` image on the build runner and keep
+Trivy's database in the CI cache. The daily job reads the deploy repo with a
+separate read-only token (`DEPLOY_READ_TOKEN`). Details and the variable
+table: [`build/README.md`](../build/README.md#cve-scanning).
+
+## 6. App hosts
 
 Add them to `[services_apps]` in `inventory/02-services` and kickstart each:
 
@@ -205,7 +355,7 @@ bin/kickstart app2
 They get the deploy user with sudo, `/opt/stacks` and Docker. `services_apps`
 is also in `managed`, the group the deploy repo targets.
 
-## 6. Point deploy at this inventory
+## 7. Point deploy at this inventory
 
 In `deploy/ansible.cfg`:
 
@@ -232,7 +382,7 @@ Stack secrets stay in deploy, one file and one `!vault` value per key:
 second one with only `VM.Snapshot` and `VM.Audit`) so deploys snapshot
 first. Details in [`infra/README.md`](../infra/README.md#how-deploy-reads-this-inventory).
 
-## 7. Patching and the updates report
+## 8. Patching and the updates report
 
 | | |
 |---|---|
@@ -251,7 +401,7 @@ manual run, on purpose.
 
 Always `--check --diff` first, and run it with `--limit <host>` the first time.
 
-## 8. Optional: a k3s runner cluster (heavier)
+## 9. Optional: a k3s runner cluster (heavier)
 
 Only worth it if you want Kubernetes anyway. It needs three privileged
 LXCs, host kernel changes on every Proxmox node, a pinned k3s version and
@@ -306,7 +456,7 @@ Helm. One runner LXC (section 4) is simpler and enough for most homelabs.
 If you rebuild the first k3s node from scratch, move another node to the
 top of the group first, or it would start a new cluster instead of rejoining.
 
-## 9. Troubleshooting
+## 10. Troubleshooting
 
 | Symptom | Look at |
 |---|---|
@@ -318,6 +468,8 @@ top of the group first, or it would start a new cluster instead of rejoining.
 | `Permission denied (publickey)` after create | `ssh-add -l` shows the key whose public half is `deploy_public_key`; the container was created with that key |
 | Snapshot step fails | storage that cannot snapshot (directory storage); use LVM-thin, ZFS or btrfs |
 | Runner offline, jobs stuck | `systemctl status gitlab-runner` and `journalctl -u gitlab-runner` on the LXC; tags in the job must match the runner's |
+| Build job cannot log in or push | `REGISTRY_*` (or the old `HARBOR_*`) are set per the table in `build/README.md`; with none set the job uses the project's own registry, which must be enabled for it |
+| `http: server gave HTTP response to HTTPS client` | the registry is plain HTTP: `insecure-registries` in Docker, an `http://` endpoint in k3s, `TRIVY_INSECURE=true` for Trivy |
 | Docker builds in jobs fail | `gitlab_runner_docker_privileged` is false by default; docker-in-docker needs it (only for runners of your own, protected projects) |
 | `ansible.cfg` ignored in CI | the checkout is world-writable; set `ANSIBLE_CONFIG` explicitly and `chmod go-w "$CI_PROJECT_DIR"` |
 | Hosts missing from `base.yml` | they are not in `[base]` (see `99-organisational_groups`) |

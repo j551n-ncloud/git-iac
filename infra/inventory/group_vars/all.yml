@@ -71,3 +71,37 @@ lxc_firewall: true
 lxc_ip_pool_first: 33
 lxc_ip_pool_last: 49
 lxc_ip_pool_prefix: "192.168.1."
+
+# ------------------------------------------------------------------
+# VM definition for playbooks/provision.yml (hosts in [vms]). A VM is a
+# full clone of its node's Debian cloud template (vm_templates), set up
+# through the API with cloud-init (deploy user + key, static IP, DNS).
+# Network, gateway and DNS come from the lxc_* values above. Override per
+# host on its line (vm_cores=4 vm_disk_gb=32) or, for lists, in host_vars:
+#   vm_extra_disks:
+#     - { slot: scsi1, size_gb: 8, serial: data1 }
+# The guest names it by slot: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1
+# (udev links QEMU's device id, not serial=; the serial shows in lsblk -o SERIAL).
+# ------------------------------------------------------------------
+vm_storage: local-lvm
+vm_disk_gb: 16
+vm_cores: 2
+vm_memory: 2048         # MB
+vm_cpu: x86-64-v2-AES
+vm_onboot: true
+vm_extra_disks: []
+# vm_hwaddr: optional fixed MAC, like lxc_hwaddr.
+
+# One template per node (local-lvm is node-local), made once by
+# roles/proxmox_vm/tasks/template.yml: the API downloads the image to
+# vm_image_storage, root on the node imports it (a file-path import is
+# root@pam only, and a storage needs the `import` content type otherwise).
+vm_templates:
+  pve1: 9001
+  pve2: 9002
+  pve3: 9003
+vm_image_url: https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2
+# Check the current value in SHA512SUMS next to the image before the first run.
+vm_image_sha512: f5bb8e84eb2b99de53f38b2cfaad68364bdcebace3007235c367678f03b628d18b09fc20ee214c25c85a6f3e6eb4cdb68fce9978337e8939ca1f35d76ecf8407
+vm_image_storage: local
+vm_image_file: debian-13-genericcloud-amd64.qcow2.img   # iso content only accepts .iso/.img names

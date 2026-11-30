@@ -1,0 +1,27 @@
+---
+# OPTIONAL: your own container registry, zot, on its own LXC. Skip it if
+# GitLab's built-in registry is enough (the build pipeline's default, nothing
+# to install). zot adds a pull-through cache for docker.io and ghcr.io and a
+# registry that is not tied to GitLab. Not run by the author, only
+# syntax-checked, see roles/zot/defaults/main.yml.
+#
+# Before the first run:
+#   1. Uncomment registry1 in inventory/02-services and create it:
+#        bin/kickstart registry1
+#   2. inventory/group_vars/services_registry/vault_zot.yml from the .example:
+#      the push user's bcrypt htpasswd line, encrypted.
+#
+#   ansible-playbook playbooks/registry.yml --vault-password-file .vault_pass.txt --check
+#   ansible-playbook playbooks/registry.yml --vault-password-file .vault_pass.txt
+#
+# Then point the build pipeline at it (REGISTRY_URL, REGISTRY_PROJECT,
+# REGISTRY_USER, REGISTRY_PASSWORD) and, optionally, k3s and docker hosts at
+# its cache (k3s_registry_mirrors), see docs/proxmox-tutorial.md.
+
+- name: zot registry
+  hosts: services_registry
+  become: true
+  gather_facts: true
+  roles:
+    - docker
+    - zot

@@ -59,8 +59,8 @@ class PipelineTest(unittest.TestCase):
     def test_yaml_parses_and_has_the_expected_jobs(self):
         self.assertEqual(
             sorted(self.jobs),
-            ["build-and-push", "cve-scan", "detect-changes", "open-deploy-mr",
-             "rebuild", "submodule-check", "test"])
+            ["build-and-push", "cve-scan", "cve-scan-harbor", "detect-changes",
+             "open-deploy-mr", "rebuild", "submodule-check", "test", "trivy-check"])
 
     def test_only_the_cve_scan_schedule_can_create_a_pipeline(self):
         """This replaced an assertion that NO schedule could create a
@@ -85,7 +85,7 @@ class PipelineTest(unittest.TestCase):
         """The workflow allowance above is not enough on its own: a
         scheduled pipeline still has CI_COMMIT_BRANCH == main, so a job
         whose only rule is `branch == main` would run on the timer. Every
-        job that pushes to Harbor or writes to services/deploy has to
+        job that pushes to a registry or writes to services/deploy has to
         refuse a schedule itself."""
         for name in ("build-and-push", "rebuild", "open-deploy-mr", "detect-changes"):
             rules = self.resolved(name).get("rules") or []
@@ -99,16 +99,17 @@ class PipelineTest(unittest.TestCase):
     def test_scheduled_jobs_only_run_on_their_own_schedule(self):
         """The inverse: they must not fire on a push or a merge request,
         where they would open issues off whatever is on the branch."""
-        for name in ("cve-scan", "submodule-check"):
+        for name, task in (("cve-scan", "cve-scan"), ("cve-scan-harbor", "cve-scan"),
+                           ("submodule-check", "submodule-check")):
             rules = self.resolved(name)["rules"]
             self.assertEqual(len(rules), 1, name)
             self.assertIn("schedule", rules[0]["if"], name)
-            self.assertIn(name, rules[0]["if"], name)
+            self.assertIn(task, rules[0]["if"], name)
 
     def test_scheduled_jobs_publish_nothing(self):
         """They read and write GitLab issues. If one ever grows a docker
         push or an MR call, the schedule allowance stops being safe."""
-        for name in ("cve-scan", "submodule-check"):
+        for name in ("cve-scan", "cve-scan-harbor", "submodule-check"):
             script = self.shell(name) + self.shell(name, "before_script")
             for forbidden in ("docker push", "docker build", "buildx", "open_deploy_mr"):
                 self.assertNotIn(forbidden, script, f"{name}: {forbidden}")
@@ -126,11 +127,11 @@ class PipelineTest(unittest.TestCase):
 
     def test_scheduled_scripts_never_touch_services_deploy(self):
         """The schedule allowance rests on these two reaching neither
-        Harbor nor services/deploy. submodule-check opens a merge request
+        the registry nor services/deploy. submodule-check opens a merge request
         now, which is only safe while the project it opens it against is
         this one - an MR on services/deploy is a redeploy waiting for one
         click, and a timer must not queue those up."""
-        for name in ("cve-scan", "submodule-check"):
+        for name in ("cve-scan", "cve-scan-harbor", "submodule-check"):
             body = "\n".join(self.shell(name, k)
                               for k in ("before_script", "script", "after_script"))
             for ref in sorted(set(re.findall(r"scripts/[\w.-]+", body))):
@@ -147,7 +148,7 @@ class PipelineTest(unittest.TestCase):
         token this job runs as is a Developer - so GitLab would let it
         merge what it opens. Nothing in the script does, and this is what
         keeps it that way: a human clicking merge is the only thing left
-        between a timer and a Harbor push."""
+        between a timer and a registry push."""
         with open(os.path.join(REPO, "scripts", "bump_submodules.py")) as f:
             lines = f.read().splitlines()
         # Line at a time: matching the whole file means a failure prints
@@ -160,7 +161,7 @@ class PipelineTest(unittest.TestCase):
                                  f"bump_submodules.py:{n} would merge its own MR")
 
     def test_every_job_runs_on_the_build_runner(self):
-        """This pipeline needs LAN access to Harbor and a privileged
+        """This pipeline needs network access to the registry and a privileged
         host for dind. Landing on services/deploy's k3s-runner instead
         fails in ways that look like anything but a missing tag."""
         self.assertEqual(self.doc["default"]["tags"], ["build"])
@@ -243,10 +244,75 @@ class PipelineTest(unittest.TestCase):
     def test_no_floating_tags_on_anything_this_pipeline_builds(self):
         """Same discipline services/deploy applies to every compose pin.
         Job images are pinned by policy elsewhere; this is about what
-        gets pushed to Harbor."""
+        gets pushed to the registry."""
         with open(os.path.join(REPO, "scripts", "build-images.sh")) as f:
             body = "\n".join(l for l in f if not l.lstrip().startswith("#"))
         self.assertNotIn(":latest", body)
+
+    # --- CVE backends and the build-time trivy check ------------------------
+
+    def test_the_two_cve_jobs_are_mutually_exclusive_on_the_backend(self):
+        """Exactly one of them runs for a given CVE_BACKEND: trivy is the
+        default (unset), harbor is opt-in."""
+        trivy = self.resolved("cve-scan")["rules"][0]["if"]
+        harbor = self.resolved("cve-scan-harbor")["rules"][0]["if"]
+        self.assertIn('$CVE_BACKEND != "harbor"', trivy)
+        self.assertIn('$CVE_BACKEND == "harbor"', harbor)
+
+    def test_trivy_images_are_pinned_to_a_version_and_digest(self):
+        # Digest too: the Trivy ecosystem had a supply-chain compromise in
+        # March 2026 (GHSA, fixed in 0.69.3), so a tag alone is not enough.
+        for name in ("cve-scan", "trivy-check"):
+            image = self.resolved(name)["image"]
+            self.assertEqual(image["entrypoint"], [""], name)
+            self.assertRegex(image["name"], r"^aquasec/trivy:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$", name)
+
+    def test_trivy_db_is_cached(self):
+        for name in ("cve-scan", "trivy-check"):
+            job = self.resolved(name)
+            self.assertIn(".trivycache/", job["cache"]["paths"], name)
+            self.assertTrue(job["variables"]["TRIVY_CACHE_DIR"].endswith("/.trivycache"), name)
+
+    def test_the_trivy_cve_job_reads_deploy_with_a_read_only_token(self):
+        with open(os.path.join(REPO, "scripts", "check_image_cves.py")) as f:
+            source = f.read()
+        self.assertIn("DEPLOY_READ_TOKEN", source)
+
+    def test_trivy_check_runs_between_build_and_the_merge_request(self):
+        stages = self.doc["stages"]
+        self.assertEqual(self.resolved("trivy-check")["stage"], "check")
+        self.assertLess(stages.index("build"), stages.index("check"))
+        self.assertLess(stages.index("check"), stages.index("open-mr"))
+
+    def test_trivy_check_is_report_only_unless_fail_on_is_set(self):
+        rules = self.resolved("trivy-check")["rules"]
+        gating = [r for r in rules if r.get("when") != "never"]
+        with_fail_on = [r for r in gating if "TRIVY_FAIL_ON" in r["if"]]
+        without = [r for r in gating if "TRIVY_FAIL_ON" not in r["if"]]
+        self.assertEqual([r["allow_failure"] for r in with_fail_on], [False])
+        self.assertEqual([r["allow_failure"] for r in without], [True])
+        # the strict rule must come first, or the lenient one always wins
+        self.assertIs(gating[0], with_fail_on[0])
+
+    def test_trivy_check_can_be_switched_off_and_never_runs_on_a_schedule(self):
+        rules = self.resolved("trivy-check")["rules"]
+        self.assertEqual(rules[0]["when"], "never")
+        self.assertIn("schedule", rules[0]["if"])
+        self.assertTrue(any('TRIVY_CHECK == "false"' in r["if"] and r["when"] == "never"
+                            for r in rules))
+
+    def test_trivy_check_reads_the_handover_of_whichever_builder_ran(self):
+        job = self.resolved("trivy-check")
+        self.assertEqual(sorted(job["dependencies"]), ["build-and-push", "rebuild"])
+        self.assertIn("trivy-reports/", job["artifacts"]["paths"])
+        self.assertEqual(job["artifacts"]["when"], "always")
+
+    def test_the_build_login_goes_through_the_registry_resolver(self):
+        """No HARBOR_* check left inline: that is what made the pipeline
+        Harbor-only."""
+        before = self.shell("build-and-push", "before_script")
+        self.assertIn("scripts/registry.py --export", before)
+        self.assertNotIn("HARBOR_", before)
 
 
 if __name__ == "__main__":

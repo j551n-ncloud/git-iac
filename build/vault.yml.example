@@ -12,16 +12,20 @@
 #            (per-value encryption, like below - never requires
 #            decrypting the rest of this file to add to it)
 
-# The Harbor robot account the pipeline pushes with, scoped to a single
-# Harbor project, push+pull only. Mirrors HARBOR_ROBOT_TOKEN in this
-# project's CI/CD variables.
+# The registry password or token the pipeline pushes with, scoped to a
+# single project or namespace, push+pull only. Mirrors REGISTRY_PASSWORD
+# (or the old HARBOR_ROBOT_TOKEN) in this project's CI/CD variables. Not
+# needed with GitLab's own registry, which the job logs in to with its own
+# token.
 #
 # Every secret the pipeline uses belongs here, not just this one. In
 # particular DEPLOY_API_TOKEN - the deploy-repo project access token
-# open_deploy_mr.py opens the compose-bump merge request with. A token
+# open_deploy_mr.py opens the compose-bump merge request with, and
+# DEPLOY_READ_TOKEN, the read-only one the daily cve-scan lists the pins
+# with. A token
 # that exists only in a CI/CD variable store is exactly the
 # single-copy situation this file exists to avoid.
-vault_harbor_robot_token: !vault |
+vault_registry_password: !vault |
           $ANSIBLE_VAULT;1.1;AES256
           00000000000000000000000000000000000000000000000000000000000000000000000000000000
           0000000000000000000000000000000000000000000000000000000000000000000000000000000a

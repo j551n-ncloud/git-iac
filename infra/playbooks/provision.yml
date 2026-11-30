@@ -1,6 +1,9 @@
 ---
-# Creates the LXCs the inventory describes but Proxmox does not have yet.
-# Existing containers are only compared and reported, never changed.
+# Creates the LXCs and VMs the inventory describes but Proxmox does not
+# have yet. Existing guests are only compared and reported, never changed.
+# Hosts in [vms] go through roles/proxmox_vm (clone of the node's Debian
+# cloud template, cloud-init through the API), everything else through
+# roles/proxmox_lxc.
 #
 # Usually run through bin/kickstart <host> (playbooks/kickstart.yml), which
 # runs this, bootstrap and base. By hand, a new LXC:
@@ -17,10 +20,19 @@
 # SDN.Use on the bridge); scripts/proxmox-api-token.sh creates one.
 
 - name: Provision LXCs
-  hosts: all:!proxmox_nodes
+  hosts: all:!proxmox_nodes:!vms
   gather_facts: false
   connection: local
   tasks:
     - name: Create or compare this host's LXC
       ansible.builtin.include_role:
         name: proxmox_lxc
+
+- name: Provision VMs
+  hosts: vms
+  gather_facts: false
+  connection: local
+  tasks:
+    - name: Create or compare this host's VM
+      ansible.builtin.include_role:
+        name: proxmox_vm

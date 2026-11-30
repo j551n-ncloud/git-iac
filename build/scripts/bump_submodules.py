@@ -14,7 +14,7 @@ reverted a good bump. Committing the bump ourselves removes the step where
 a human retypes a SHA.
 
 It opens a merge request and never commits to main, deliberately. A
-push to main here builds images, pushes them to Harbor and opens a
+push to main here builds images, pushes them to the registry and opens a
 merge request against services/deploy; .gitlab-ci.yml's workflow rules
 exist to keep a timer from reaching that path unattended. An MR does
 not: merge request pipelines run `test` and nothing else, so the bump

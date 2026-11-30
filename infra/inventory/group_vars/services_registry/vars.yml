@@ -1,0 +1,15 @@
+---
+# The optional zot registry LXC (roles/zot, playbooks/registry.yml). The
+# cache grows with every image pulled through it, so the disk is generous.
+lxc_cores: 2
+lxc_memory: 2048
+lxc_swap: 512
+lxc_disk_gb: 60
+lxc_features: "nesting=1"   # keyctl is root@pam only, see all.yml
+
+# The role's defaults (roles/zot/defaults/main.yml) apply. Overrides go
+# here, for example:
+# zot_port: 5000
+# zot_data_dir: /srv/zot
+# zot_tls_cert: /etc/ssl/registry/fullchain.pem
+# zot_tls_key: /etc/ssl/registry/privkey.pem
