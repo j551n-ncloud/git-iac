@@ -1,0 +1,53 @@
+---
+# A Tang server for Clevis network-bound disk encryption. Tang keeps no
+# state about clients; its signing and exchange keys (/var/lib/tang on
+# Debian) are what lets Clevis unlock, so the host belongs in a backup job,
+# and losing them leaves only the LUKS passphrase slots.
+
+- name: Tang
+  ansible.builtin.apt:
+    name: tang
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: tangd.socket listens on {{ tang_port }}
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/tangd.socket.d/port.conf
+    content: |
+      # managed by services/infra (roles/tang)
+      [Socket]
+      ListenStream=
+      ListenStream={{ tang_port }}
+    mode: "0644"
+  notify: Restart tangd.socket
+  when: tang_port | int != 80
+
+- name: Default port, no override
+  ansible.builtin.file:
+    path: /etc/systemd/system/tangd.socket.d/port.conf
+    state: absent
+  notify: Restart tangd.socket
+  when: tang_port | int == 80
+
+- name: tangd.socket enabled and listening
+  ansible.builtin.systemd_service:
+    name: tangd.socket
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Apply a port change now
+  ansible.builtin.meta: flush_handlers
+
+# Answers one advertisement request, which also creates the keys on first use.
+- name: Thumbprint of the signing key
+  ansible.builtin.command: tang-show-keys {{ tang_port }}
+  register: tang_thp
+  changed_when: false
+
+- name: Tang is up
+  ansible.builtin.debug:
+    msg: >-
+      Tang on http://{{ ansible_host }}{{ ':' ~ tang_port if tang_port | int != 80 else '' }},
+      thumbprint {{ tang_thp.stdout | trim }} (pin it as tang_thp in luks_devices).

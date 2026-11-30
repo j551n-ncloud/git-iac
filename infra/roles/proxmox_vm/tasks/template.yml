@@ -1,0 +1,64 @@
+---
+# Makes the node's Debian cloud template once (vm_templates[proxmox_node]).
+# The API downloads the image (checksum verified) to vm_image_storage as
+# iso content. Turning a file into a VM disk is root@pam only (import-from
+# with a path) and no storage here has the `import` content type, so root
+# on the node does the import over SSH, like proxmox_lxc's raw lxc lines.
+
+- name: "{{ inventory_hostname }} | Is the cloud image on {{ proxmox_node }}"
+  ansible.builtin.uri:
+    url: "{{ proxmox_api_url }}/api2/json/nodes/{{ proxmox_node }}/storage/{{ vm_image_storage }}/content?content=iso"
+    headers:
+      Authorization: "PVEAPIToken={{ proxmox_api_token_id }}={{ proxmox_api_token_secret }}"
+    validate_certs: "{{ proxmox_api_validate_certs | default(false) }}"
+    timeout: 30
+  delegate_to: localhost
+  register: vm_isos
+  no_log: true
+
+- name: "{{ inventory_hostname }} | Download the cloud image"
+  ansible.builtin.uri:
+    url: "{{ proxmox_api_url }}/api2/json/nodes/{{ proxmox_node }}/storage/{{ vm_image_storage }}/download-url"
+    method: POST
+    headers:
+      Authorization: "PVEAPIToken={{ proxmox_api_token_id }}={{ proxmox_api_token_secret }}"
+    body_format: form-urlencoded
+    body:
+      content: iso
+      filename: "{{ vm_image_file }}"
+      url: "{{ vm_image_url }}"
+      checksum: "{{ vm_image_sha512 }}"
+      checksum-algorithm: sha512
+    validate_certs: "{{ proxmox_api_validate_certs | default(false) }}"
+    timeout: 60
+  delegate_to: localhost
+  register: vm_download
+  no_log: true
+  when: vm_image_storage ~ ':iso/' ~ vm_image_file not in (vm_isos.json.data | map(attribute='volid') | list)
+
+- name: "{{ inventory_hostname }} | Wait for the download"
+  ansible.builtin.include_tasks: wait.yml
+  vars:
+    vm_upid: "{{ vm_download.json.data }}"
+    vm_what: download
+  when: vm_download is not skipped
+
+- name: "{{ inventory_hostname }} | Root on {{ proxmox_node }} makes template {{ vm_templates[proxmox_node] }}"
+  ansible.builtin.shell: |
+    set -eu
+    qm status {{ tid }} >/dev/null 2>&1 && { echo "exists"; exit 0; }
+    img=$(pvesm path {{ vm_image_storage }}:iso/{{ vm_image_file }})
+    qm create {{ tid }} --name debian-13-cloud --ostype l26 --machine q35 \
+      --scsihw virtio-scsi-single --cores 1 --memory 1024 --agent enabled=1 \
+      --serial0 socket --vga serial0 --net0 virtio,bridge={{ lxc_bridge }} \
+      --tags template
+    qm set {{ tid }} --scsi0 {{ vm_storage }}:0,import-from="$img",discard=on,ssd=1,iothread=1 \
+      --boot order=scsi0 --ide2 {{ vm_storage }}:cloudinit
+    qm template {{ tid }}
+    echo "created"
+  vars:
+    tid: "{{ vm_templates[proxmox_node] }}"
+  delegate_to: "{{ proxmox_node }}"
+  connection: ssh   # the play runs with connection: local
+  register: vm_tmpl
+  changed_when: "'created' in vm_tmpl.stdout"

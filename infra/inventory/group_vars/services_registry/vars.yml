@@ -5,7 +5,7 @@ lxc_cores: 2
 lxc_memory: 2048
 lxc_swap: 512
 lxc_disk_gb: 60
-lxc_features: "nesting=1,keyctl=1"
+lxc_features: "nesting=1"   # keyctl is root@pam only, see all.yml
 
 # The role's defaults (roles/zot/defaults/main.yml) apply. Overrides go
 # here, for example:

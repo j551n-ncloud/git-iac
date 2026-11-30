@@ -1,0 +1,245 @@
+---
+# Creates this host's VM through the Proxmox API if its vmid does not
+# exist yet: a full clone of the node's Debian cloud template, cloud-init
+# set through API parameters only (ciuser, sshkeys, ipconfig0, nameserver;
+# no snippet files), the system disk resized to vm_disk_gb and the disks
+# in vm_extra_disks added. Never modifies or deletes an existing VM: for
+# one that exists it reports where it differs from the inventory.
+#
+# Counterpart of proxmox_lxc: runs on the controller, plain uri calls,
+# no_log on every call carrying the token. Making the template is the one
+# step that needs root on the node (tasks/template.yml).
+
+- name: "{{ inventory_hostname }} | Inventory and API settings are complete"
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - proxmox_api_url | default('') | length > 0
+      - proxmox_api_token_id | default('') | length > 0
+      - proxmox_api_token_secret | default('') | length > 0
+      - proxmox_node is defined
+      - proxmox_vmid is defined
+      - vm_templates[proxmox_node] is defined
+      - ansible_host is match('^\d+\.\d+\.\d+\.\d+$')
+      - "'EXAMPLEKEY' not in deploy_public_key"
+    fail_msg: >-
+      {{ inventory_hostname }}: needs proxmox_node, proxmox_vmid and a
+      static ansible_host on its inventory line, a template vmid for its
+      node in vm_templates, the Proxmox API credentials (-e @.proxmox.json),
+      and a real deploy_public_key in inventory/group_vars/all.yml.
+
+- name: "{{ inventory_hostname }} | Look up the guest in the cluster"
+  ansible.builtin.uri:
+    url: "{{ proxmox_api_url }}/api2/json/cluster/resources?type=vm"
+    headers:
+      Authorization: "PVEAPIToken={{ proxmox_api_token_id }}={{ proxmox_api_token_secret }}"
+    validate_certs: "{{ proxmox_api_validate_certs | default(false) }}"
+    timeout: 30
+  delegate_to: localhost
+  register: vm_cluster
+  check_mode: false
+  no_log: true
+
+- name: "{{ inventory_hostname }} | Work out what exists"
+  ansible.builtin.set_fact:
+    vm_existing: "{{ vm_cluster.json.data | selectattr('vmid', 'equalto', proxmox_vmid | int) | first | default({}) }}"
+    vm_template: "{{ vm_cluster.json.data | selectattr('vmid', 'equalto', vm_templates[proxmox_node] | int) | first | default({}) }}"
+    vm_name_taken_by: >-
+      {{ vm_cluster.json.data | selectattr('name', 'defined') | selectattr('name', 'equalto', inventory_hostname)
+         | rejectattr('vmid', 'equalto', proxmox_vmid | int) | map(attribute='vmid') | list }}
+
+- name: "{{ inventory_hostname }} | vmid and name must not belong to something else"
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - vm_existing == {} or vm_existing.name | default('') == inventory_hostname
+      - vm_existing == {} or vm_existing.type == 'qemu'
+      - vm_name_taken_by | length == 0
+      - vm_template == {} or (vm_template.template | default(0) | int == 1 and vm_template.node == proxmox_node)
+    fail_msg: >-
+      {{ inventory_hostname }}: vmid {{ proxmox_vmid }} is
+      {{ vm_existing.type | default('') }} "{{ vm_existing.name | default('') }}",
+      the name is used by vmid {{ vm_name_taken_by }}, or vmid
+      {{ vm_templates[proxmox_node] }} on {{ vm_template.node | default('?') }} is not
+      {{ proxmox_node }}'s template. Fix the inventory line or vm_templates.
+
+# ---- existing VM: report, never change ---------------------------------
+
+- name: "{{ inventory_hostname }} | Read the existing config"
+  ansible.builtin.uri:
+    url: "{{ proxmox_api_url }}/api2/json/nodes/{{ vm_existing.node }}/qemu/{{ proxmox_vmid }}/config"
+    headers:
+      Authorization: "PVEAPIToken={{ proxmox_api_token_id }}={{ proxmox_api_token_secret }}"
+    validate_certs: "{{ proxmox_api_validate_certs | default(false) }}"
+    timeout: 30
+  delegate_to: localhost
+  register: vm_config
+  check_mode: false
+  no_log: true
+  when: vm_existing != {}
+
+- name: "{{ inventory_hostname }} | Report differences from the inventory"
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }} exists (VM {{ proxmox_vmid }} on {{ vm_existing.node }}, {{ vm_existing.status }}).
+      {{ ('Differs from inventory: ' ~ (drift | join(', ')) ~ '. Not changed.') if drift else 'Matches the inventory.' }}
+  vars:
+    cfg: "{{ vm_config.json.data }}"
+    ip_in_cfg: "{{ cfg.ipconfig0 | default('') | regex_search('ip=([0-9./]+)', '\\1') | default([''], true) | first }}"
+    drift: >-
+      {{ ([] if vm_existing.node == proxmox_node else ['node ' ~ vm_existing.node ~ ' (inventory ' ~ proxmox_node ~ ')'])
+         + ([] if cfg.cores | default(1) | int == vm_cores | int else ['cores ' ~ cfg.cores | default(1) ~ ' (inventory ' ~ vm_cores ~ ')'])
+         + ([] if cfg.memory | default(512) | int == vm_memory | int else ['memory ' ~ cfg.memory | default(512) ~ ' (inventory ' ~ vm_memory ~ ')'])
+         + ([] if not ip_in_cfg or ip_in_cfg == ansible_host ~ '/' ~ lxc_prefix else ['ip ' ~ ip_in_cfg ~ ' (inventory ' ~ ansible_host ~ ')'])
+         + (vm_extra_disks | map(attribute='slot') | reject('in', cfg.keys() | list) | map('regex_replace', '^', 'missing disk ') | list) }}
+  when: vm_existing != {}
+
+# ---- missing VM: create ------------------------------------------------
+
+- name: "{{ inventory_hostname }} | Create the VM"
+  when: vm_existing == {}
+  block:
+    - name: "{{ inventory_hostname }} | The address must be free"
+      ansible.builtin.command: ping -c 1 -W 1 {{ ansible_host }}
+      delegate_to: localhost
+      register: vm_ping
+      changed_when: false
+      failed_when: vm_ping.rc == 0
+      check_mode: false
+
+    - name: "{{ inventory_hostname }} | Dry run"
+      ansible.builtin.debug:
+        msg: >-
+          Would clone template {{ vm_templates[proxmox_node] }}{{ ' (made first from ' ~ vm_image_file ~ ')' if vm_template == {} else '' }}
+          into VM {{ proxmox_vmid }} on {{ proxmox_node }}: {{ vm_cores }} cores, {{ vm_memory }} MB,
+          {{ vm_disk_gb }} GB on {{ vm_storage }}{{ ', extra ' ~ (vm_extra_disks | map(attribute='slot') | join(' ')) if vm_extra_disks else '' }},
+          {{ ansible_host }}/{{ lxc_prefix }}.
+      when: ansible_check_mode
+
+    - name: "{{ inventory_hostname }} | Template for {{ proxmox_node }}"
+      ansible.builtin.include_tasks: template.yml
+      when: vm_template == {} and not ansible_check_mode
+
+    - name: "{{ inventory_hostname }} | Full clone of the template"
+      ansible.builtin.uri:
+        url: "{{ proxmox_api_url }}/api2/json/nodes/{{ proxmox_node }}/qemu/{{ vm_templates[proxmox_node] }}/clone"
+        method: POST
+        headers:
+          Authorization: "PVEAPIToken={{ proxmox_api_token_id }}={{ proxmox_api_token_secret }}"
+        body_format: form-urlencoded
+        body:
+          newid: "{{ proxmox_vmid }}"
+          name: "{{ inventory_hostname }}"
+          full: 1
+          storage: "{{ vm_storage }}"
+        validate_certs: "{{ proxmox_api_validate_certs | default(false) }}"
+        timeout: 60
+      delegate_to: localhost
+      register: vm_clone
+      no_log: true
+      when: not ansible_check_mode
+
+    - name: "{{ inventory_hostname }} | Wait for the clone"
+      ansible.builtin.include_tasks: wait.yml
+      vars:
+        vm_upid: "{{ vm_clone.json.data }}"
+        vm_what: clone
+      when: not ansible_check_mode
+
+    - name: "{{ inventory_hostname }} | Extra disks"
+      ansible.builtin.set_fact:
+        vm_extra_spec: >-
+          {{ vm_extra_spec | default({}) | combine({item.slot: vm_storage ~ ':' ~ item.size_gb
+             ~ ',discard=on,ssd=1,iothread=1' ~ (',serial=' ~ item.serial if item.serial is defined else '')}) }}
+      loop: "{{ vm_extra_disks }}"
+      loop_control:
+        label: "{{ item.slot }}"
+
+    # sshkeys must be URL-encoded inside the form value, Proxmox decodes it once more.
+    - name: "{{ inventory_hostname }} | Size, network, cloud-init and extra disks"
+      ansible.builtin.uri:
+        url: "{{ proxmox_api_url }}/api2/json/nodes/{{ proxmox_node }}/qemu/{{ proxmox_vmid }}/config"
+        method: POST
+        headers:
+          Authorization: "PVEAPIToken={{ proxmox_api_token_id }}={{ proxmox_api_token_secret }}"
+        body_format: form-urlencoded
+        body: "{{ vm_config_body | combine(vm_extra_spec | default({})) }}"
+        validate_certs: "{{ proxmox_api_validate_certs | default(false) }}"
+        timeout: 120
+      delegate_to: localhost
+      register: vm_set
+      no_log: true
+      when: not ansible_check_mode
+
+    - name: "{{ inventory_hostname }} | Wait for the config change"
+      ansible.builtin.include_tasks: wait.yml
+      vars:
+        vm_upid: "{{ vm_set.json.data }}"
+        vm_what: config
+      when: not ansible_check_mode and (vm_set.json.data | default('') | string).startswith('UPID')
+
+    - name: "{{ inventory_hostname }} | System disk to {{ vm_disk_gb }} GB"
+      ansible.builtin.uri:
+        url: "{{ proxmox_api_url }}/api2/json/nodes/{{ proxmox_node }}/qemu/{{ proxmox_vmid }}/resize"
+        method: PUT
+        headers:
+          Authorization: "PVEAPIToken={{ proxmox_api_token_id }}={{ proxmox_api_token_secret }}"
+        body_format: form-urlencoded
+        body:
+          disk: scsi0
+          size: "{{ vm_disk_gb }}G"
+        validate_certs: "{{ proxmox_api_validate_certs | default(false) }}"
+        timeout: 60
+      delegate_to: localhost
+      register: vm_resize
+      no_log: true
+      when: not ansible_check_mode
+
+    - name: "{{ inventory_hostname }} | Wait for the resize"
+      ansible.builtin.include_tasks: wait.yml
+      vars:
+        vm_upid: "{{ vm_resize.json.data }}"
+        vm_what: resize
+      when: not ansible_check_mode and (vm_resize.json.data | default('') | string).startswith('UPID')
+
+    - name: "{{ inventory_hostname }} | Start it"
+      ansible.builtin.uri:
+        url: "{{ proxmox_api_url }}/api2/json/nodes/{{ proxmox_node }}/qemu/{{ proxmox_vmid }}/status/start"
+        method: POST
+        headers:
+          Authorization: "PVEAPIToken={{ proxmox_api_token_id }}={{ proxmox_api_token_secret }}"
+        validate_certs: "{{ proxmox_api_validate_certs | default(false) }}"
+        timeout: 60
+      delegate_to: localhost
+      no_log: true
+      when: not ansible_check_mode
+
+    - name: "{{ inventory_hostname }} | Wait for SSH"
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: 22
+        timeout: 300
+      delegate_to: localhost
+      when: not ansible_check_mode
+
+    - name: "{{ inventory_hostname }} | Created"
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} is up at {{ ansible_host }}. cloud-init made
+          {{ deploy_user }} with the deploy key and sudo, so bootstrap and base
+          run as {{ deploy_user }} (bin/kickstart does both).
+      when: not ansible_check_mode
+  vars:
+    vm_config_body:
+      cores: "{{ vm_cores }}"
+      memory: "{{ vm_memory }}"
+      cpu: "{{ vm_cpu }}"
+      agent: "enabled=1"
+      onboot: "{{ 1 if vm_onboot | bool else 0 }}"
+      net0: >-
+        virtio,bridge={{ lxc_bridge }}{{ ',macaddr=' ~ vm_hwaddr if vm_hwaddr | default('') else '' }}{{ ',firewall=1' if lxc_firewall | bool else '' }}
+      ciuser: "{{ deploy_user }}"
+      sshkeys: "{{ deploy_public_key | trim | urlencode | replace('/', '%2F') }}"
+      ipconfig0: "ip={{ ansible_host }}/{{ lxc_prefix }},gw={{ lxc_gateway }}"
+      nameserver: "{{ lxc_nameserver }}"
+      tags: "{{ (group_names | select('match', '^(edge|services|platform|ci)_') | list + (['staging'] if 'staging' in group_names else [])) | join(';') }}"

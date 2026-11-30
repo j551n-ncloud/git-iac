@@ -1,0 +1,3 @@
+---
+# Port tangd listens on (socket activation). 80 is the package default.
+tang_port: 80

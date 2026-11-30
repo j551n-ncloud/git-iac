@@ -23,6 +23,19 @@ services_apps
 services_registry
 ci_runner
 
+# Proxmox VMs, not LXCs. provision and kickstart create them with
+# roles/proxmox_vm; snapshot_report and doctor only know LXCs and skip these.
+[vms:children]
+staging_vms
+
+# Tang servers for Clevis disk unlock (playbooks/tang.yml).
+[tang_servers:children]
+staging_tang
+
+[staging:children]
+staging_vms
+staging_tang
+
 [production:children]
 edge
 services
