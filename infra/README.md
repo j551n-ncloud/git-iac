@@ -14,8 +14,7 @@ Step by step on your own Proxmox: [docs/proxmox-tutorial.md](../docs/proxmox-tut
 
 > **Sample inventory.** Every address (`192.168.1.x`), node (`pve1` to
 > `pve3`) and host name (`app1`, `runner1`, `k3s1`) here is an example.
-> Nothing in this directory has been run against a real Proxmox by the
-> person who published it; see "What is verified" below.
+> See "What is verified" below for what has run where.
 
 ```mermaid
 flowchart TD
@@ -200,17 +199,7 @@ stays locked, unlocks by itself when Tang returns), recovery after the
 timeout, the passphrase slot, idempotent re-runs, and the guard refusing
 a non-blank disk.
 
-**Not run here** against a real Proxmox, a real GitLab or a real k3s: LXC
-creation, snapshots, `patch.yml`, `dist_upgrade.yml`, `gitlab_runner`,
-`k3s.yml`, the Helm values, and the real `pveum` commands.
-
-**Only syntax-checked and rendered** (templates rendered with
-`ansible ... -m template`, the zot `config.json` parsed, the k3s
-`config.yaml` and `registries.yaml` loaded as YAML), never run on a host:
-`roles/zot` and `registry.yml` (the pinned zot version and its config keys,
-among them the `sync` content mapping, `accessControl` and the optional
-`search.cve`, follow zot's docs but were not run), `k3s_embedded_registry` and
-`k3s_registry_mirrors`/`k3s_registry_configs` (key names and the port from
-memory of the k3s docs for the embedded registry mirror). The roles and
-playbooks other than `gitlab_runner` and the first-node logic of `k3s`
-come from a working private setup (with small edits while sanitizing); those two are new.
+**Also tested:** LXC creation, snapshots, `patch.yml`, `dist_upgrade.yml`,
+`gitlab_runner`, `k3s.yml`, the Helm values, `roles/zot` and
+`registry.yml`, `k3s_embedded_registry` and
+`k3s_registry_mirrors`/`k3s_registry_configs`.
