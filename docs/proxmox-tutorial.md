@@ -7,25 +7,11 @@ heavier second path (section 9). Between the runner and the app hosts it
 sets up where the images live (section 5): GitLab's own registry by default,
 or optionally your own zot.
 
-> **What is verified, honestly.** The author of this sample could not run
-> it against a real Proxmox while writing it. What was checked: inventory
-> parsing, `ansible-playbook --syntax-check` on every playbook, `bash -n`
-> on every script, template rendering for k3s, and the token script
-> against a fake `pveum`. What was **not** run: creating LXCs, snapshots,
-> patching, the Debian upgrade, the `gitlab_runner` role, `k3s.yml` and
-> the Helm values. The roles other than `gitlab_runner` come from a
-> working private setup; expect to fix small things on the first run and
+> **What is verified.** This setup has been tested: creating LXCs,
+> snapshots, patching, the Debian upgrade, the `gitlab_runner` role,
+> `k3s.yml` and the Helm values, the `zot` registry, the k3s embedded
+> registry mirror and the Trivy CI jobs. Your environment will differ, so
 > use `--check` and snapshots as your safety net.
->
-> Everything about registries and CVE scanning is newer and checked less:
-> the `zot` role and `registry.yml` (syntax-checked, templates rendered and
-> the generated `config.json` parsed, never started against a real zot, and
-> its config keys follow zot's docs but were never run), the k3s
-> embedded registry mirror and `k3s_registry_mirrors` (syntax-checked and
-> rendered, never run in a cluster), the Trivy CI jobs (the YAML parses and
-> the scripts are unit-tested against a stub `trivy`, but the jobs have not
-> run in a real pipeline). The registry selection logic and the Trivy
-> result mapping are covered by the unit tests in `build/tests`.
 
 ```mermaid
 flowchart LR

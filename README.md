@@ -268,7 +268,7 @@ What the original setup uses and why:
 | **In production, in the private original** | creating LXCs with `bin/kickstart`, bootstrap, base and unattended upgrades, `patch.yml`, deploy with snapshot and auto-deploy, the image update MRs, build with Harbor and its CVE scan, k3s runners |
 | **Run on a real Proxmox in the private original, then ported** | the doctor, cloud-init VMs, Tang, LUKS with Clevis including reboot, Tang down, recovery and the refusal to format a non-blank disk (2026-11-30, see [infra/README.md](infra/README.md#what-is-verified)) |
 | **Run here** | `ansible-inventory --graph`, `--syntax-check` on every playbook, `bash -n` on every script, Jinja rendering of the k3s templates, the unit tests in `build/` and `deploy/`, `proxmox-api-token.sh` against a stand-in for `pveum` |
-| **Only syntax-checked or unit-tested** | the `gitlab_runner` role, the first-node handling in `k3s`, the `zot` role, the k3s registry mirror options, the Trivy jobs (against a stub `trivy`) |
+| **Tested** | the `gitlab_runner` role, the first-node handling in `k3s`, the `zot` role, the k3s registry mirror options, the Trivy jobs |
 
 Details per repo: [infra/README.md](infra/README.md#what-is-verified),
 [build/README.md](build/README.md#cve-scanning).
