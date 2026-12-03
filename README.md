@@ -5,15 +5,14 @@
 [![Debian 13](https://img.shields.io/badge/Debian-13-A81D33)](https://www.debian.org/)
 [![GitLab CI](https://img.shields.io/badge/CI-GitLab-FC6D26)](https://docs.gitlab.com/ee/ci/)
 
-A homelab on Proxmox, run entirely from git with plain Ansible and Docker
-Compose. One inventory line creates and patches a host, one compose file
-is one service, and merging a change snapshots the target and deploys
-only what changed.
+This repo runs a homelab on Proxmox from git, with Ansible and Docker Compose.
 
-This is a sanitized copy of a setup that runs a 3-node Proxmox cluster
-with about 25 LXCs and a few VMs in production. It is published so the
-approach and the reasoning behind it are readable. See
-[What is verified](#what-is-verified) for what has run where.
+- One inventory line creates and patches a host.
+- One compose file is one service.
+- A merge takes a snapshot of the target and deploys only the changed stacks.
+
+This is a sanitized copy of a production setup with 3 Proxmox nodes, about 25 LXCs and a few VMs.
+The copy shows the method and the reasons. See [What is verified](#what-is-verified) for the tested parts.
 
 ## Table of contents
 
@@ -34,14 +33,14 @@ approach and the reasoning behind it are readable. See
 - [Usage](#usage)
 - [Extending it](#extending-it)
 - [Registry and CVE scanning](#registry-and-cve-scanning)
+- [Guides and decision records](#guides-and-decision-records)
 - [Roadmap](#roadmap)
 - [Sanitized fork](#sanitized-fork)
 - [License](#license)
 
 ## Overview
 
-Three repos in one GitLab group, kept together here so the handoffs are
-readable in one place:
+The setup has three repos in one GitLab group. They are together here, so you can read all parts in one place:
 
 | | |
 |---|---|
@@ -49,10 +48,8 @@ readable in one place:
 | [**deploy/**](deploy) | what runs on them: Ansible playbooks, run from GitLab CI, that snapshot the target and update Docker Compose stacks over SSH |
 | [**build/**](build) | where your own images come from: builds them, pushes to a registry of your choice (GitLab's built-in one by default, zot or Harbor), checks them with Trivy, and opens a merge request against `deploy` to bump the pin |
 
-`deploy` only ever consumes a pinned image reference, `build` is where one
-comes from. Neither knows how the other works beyond the merge request
-that passes between them. `infra` sits underneath both and owns the one
-inventory everything reads.
+`build` makes an image. `deploy` uses a pinned image reference. A merge request is the only link between them.
+`infra` is the base for both and owns the shared inventory.
 
 ## Architecture
 
@@ -89,177 +86,133 @@ flowchart LR
 | **Pinned images, updates as MRs** | A daily job opens one MR per stack for a newer tag. Patch and minor auto-merge, majors wait | Fixes arrive by themselves, breaking changes need a person |
 | **Root-only steps are printed, not automated** | Feature flags like `keyctl` and device passthrough are left to `pct set` as root | The API token never needs root |
 | **Check before you create** | `bin/kickstart` runs a read-only doctor first: token rights, template, snapshot-capable storage, free IP, groups, node RAM | A 403 or a full disk shows up before anything exists, not halfway through |
-| **Destructive steps need two keys** | The LUKS role formats only a completely blank disk and only with `luks_format: true`; `--skip-tags luks_format` never formats | A wrong device name can't wipe data |
+| **Destructive steps need two keys** | The LUKS role formats only a completely blank disk and only with `luks_format: true`; `--skip-tags luks_format` never formats | A wrong device name cannot wipe data |
 
 ## Design decisions
 
-These come from running the original setup, newest lessons included.
+These decisions come from the operation of the original setup.
 
 ### Hosts and Proxmox
 
-- **Compose plus GitOps, not Kubernetes, for apps.** The original lab ran
-  k3s on its three nodes for a few weeks with the goal of moving every
-  service. It was dropped because shared storage (Ceph) did not fit the
-  hardware: old CPUs, 1 GbE, too few disks. k3s stayed only for CI runners
-  and an internal reverse proxy.
-- **LXCs by default, VMs where needed.** Unprivileged Debian 13 LXCs with
-  `nesting=1` run Docker fine. A VM is for raw disk passthrough or
-  anything an LXC can't do.
-- **Inventory as classes.** Defaults in `group_vars/all.yml`, per group in
-  its group_vars, only deviations on the host line. A host that is off
-  stays in its group, commented out with the reason and date, so Ansible
-  never touches it and uncommenting brings it back.
-- **Security updates automatic, everything else with a snapshot.**
-  `unattended-upgrades` installs Debian security updates daily and never
-  reboots. Docker is excluded, because a Docker upgrade restarts every
-  container. `patch.yml` does full upgrades one host at a time, snapshot
-  first, reboot only when needed. A weekly read-only report keeps one
-  GitLab issue of pending updates that closes itself.
-- **Patching the GitLab host stays local.** Patching it from CI would
-  restart the GitLab that runs the job.
-- **Staging is just a host.** A staging LXC is a host in the `[staging]`
-  group: give it stacks like any host, deploy the branch to it by hand,
-  merge when it looks right. Its secrets are its own (`group_vars/staging`),
-  never production's. Delete the LXC when you're done.
-- **VMs from a cloud image, set up through the API.** A per-node Debian 13
-  genericcloud template (the image import is the one root step), then
-  full clones with cloud-init through API parameters only (user, key, IP,
-  DNS), no snippet files. Extra disks are addressed by
-  `/dev/disk/by-id`, because `sdX` names swap between boots.
-- **Encrypted data disks unlock through Tang.** LUKS2 with a Clevis
-  binding and a passphrase slot as fallback. `_netdev` and `nofail` mean a
-  missing Tang never blocks the boot; the volume stays locked and unlocks
-  by itself when Tang returns.
-- **Snapshot-capable storage is required.** LVM-thin, ZFS or btrfs.
-  `patch.yml` fails closed without a snapshot. Hosts that can't be
-  snapshotted (a VM with passthrough disks) are marked and rely on
-  backups instead.
+- **Compose and GitOps, not Kubernetes, for apps.** The original lab used k3s on three nodes for a few weeks.
+  The goal was to move all services. Shared storage (Ceph) did not fit the hardware: old CPUs, 1 GbE and few disks.
+  k3s stays only for CI runners and an internal reverse proxy.
+- **LXCs by default, VMs when necessary.** Unprivileged Debian 13 LXCs with `nesting=1` can run Docker.
+  Use a VM for raw disk passthrough or for functions that an LXC does not have.
+- **Inventory as classes.** Defaults are in `group_vars/all.yml`, and group settings are in the group_vars of the group.
+  The host line has only the differences. A host that is off stays in its group, commented out with the reason and date.
+- **Security updates are automatic. Other updates need a snapshot.** `unattended-upgrades` installs Debian security updates each day and does not reboot.
+  It excludes Docker, because a Docker upgrade restarts all containers.
+  `patch.yml` does full upgrades for one host at a time. It takes a snapshot first and reboots only when necessary.
+  A weekly report keeps one GitLab issue with the pending updates. The issue closes automatically.
+- **Patch the GitLab host locally.** A patch from CI restarts the GitLab that runs the job.
+- **Staging is a normal host.** It is an LXC in the `[staging]` group. Give it stacks and deploy the branch manually.
+  Merge when the result is correct. Staging has its own secrets (`group_vars/staging`) and does not use production secrets.
+  Delete the LXC when you do not need it.
+- **VMs come from a cloud image through the API.** Each node has a Debian 13 genericcloud template. The image import is the only root step.
+  Full clones get user, key, IP address and DNS through cloud-init API parameters, without snippet files.
+  Extra disks use `/dev/disk/by-id`, because `sdX` names can change between boots.
+- **Encrypted data disks unlock through Tang.** LUKS2 has a Clevis binding and a passphrase slot as the fallback.
+  With `_netdev` and `nofail`, a missing Tang server does not block the boot. The volume unlocks when Tang returns.
+- **The storage must support snapshots.** Use LVM-thin, ZFS or btrfs. `patch.yml` stops if it cannot take a snapshot.
+  A VM with passthrough disks cannot have snapshots. Mark such a host, and use backups instead.
+- **Each host backs up its own data.** restic sends `/DATA` to S3 storage each night.
+  See the [backup guide](docs/wiki/backups.md) and [ADR 0001](docs/adr/0001-restic-file-backups.md).
 
 ### Delivery
 
-- **Auto-deploy on merge, with guards.** lint, compose-lint, unit tests and
-  preflight must pass. Shared logic (`roles/`, `playbooks/`,
-  `group_vars/`) never auto-deploys. The GitLab stack is forbidden in CI,
-  because CI runs on it. Every target gets a snapshot first.
-- **Preflight catches the silent mistakes.** `group_vars/` and `host_vars/`
-  must live inside `inventory/` (outside, Ansible ignores them and still
-  exits 0), and every host with stacks must be in `[managed]`.
-- **A stack's directory name is its compose project name.** It prefixes
-  volumes and networks, so renaming the directory orphans the data.
-  Documented, and checked where possible.
-- **Prune after each deploy.** `docker image prune -af` once per deployed
-  host. The rollback is the snapshot, not old images.
-- **GitLab is the source of truth, GitHub only a mirror.** One repo URL
-  that matches the build submodule lets the pipeline bump versions. The
-  accepted downside: deploys depend on GitLab being up.
-- **One GitLab group.** Issues, merge requests and docs of all repos in
-  one place (the image-update MRs, the CVE issues and the host-updates
-  issue land on one board), group-level CI variables and runners, and
-  roles inherited by every repo. Works on gitlab.com or self-hosted.
+- **A merge deploys automatically, with guards.** lint, compose-lint, unit tests and preflight must pass.
+  Shared logic (`roles/`, `playbooks/`, `group_vars/`) does not deploy automatically.
+  CI must not deploy the GitLab stack, because CI runs on it. Each target gets a snapshot first.
+- **Preflight finds silent errors.** `group_vars/` and `host_vars/` must be in `inventory/`.
+  In other places, Ansible ignores them and still exits with 0. Each host with stacks must be in `[managed]`.
+- **The directory name of a stack is its compose project name.** It is the prefix of volumes and networks.
+  A new directory name orphans the data. Preflight checks this where possible.
+- **Prune after each deploy.** `docker image prune -af` runs one time per deployed host. The snapshot is the rollback, not old images.
+- **GitLab is the source of truth. GitHub is only a mirror.** One repo URL that matches the build submodule lets the pipeline change versions.
+  The disadvantage is that deploys need GitLab.
+- **One GitLab group.** Issues, merge requests and docs of all repos are in one place.
+  The image-update MRs, the CVE issues and the host-updates issue are on one board.
+  All repos inherit CI variables, runners and roles. This works on gitlab.com and on a self-hosted GitLab.
 
 ### Images, updates and CVEs
 
-- **The unit of change is a pointer.** Image sources are git submodules in
-  `build/`; moving a submodule SHA is what triggers a build. The image is
-  tagged with that SHA, and a tag the registry already has is not rebuilt.
-- **Registry layer cache, OS layer refreshed daily.** Builds use a
-  registry-backed buildx cache (tag `buildcache` next to the image,
-  `BUILD_CACHE=false` turns it off) and always `--pull` the base image.
-  A cached `apt upgrade` / `apk upgrade` layer would otherwise never run
-  again, so the build passes `APT_REFRESH` / `APK_REFRESH` set to today's
-  date and the Dockerfiles use it right before the upgrade: that layer is
-  rebuilt once a day and OS fixes land (found when Trivy kept reporting
-  packages that were already fixed upstream). No persistent BuildKit
-  daemon and no `if-not-present` pulls. A pull-through cache for docker.io
-  and ghcr.io (Harbor or zot) speeds up base pulls and ends Docker Hub
-  rate limits.
-- **Own update checker, not Renovate.** One MR per stack, patch and minor
-  auto-merge, majors held, `# image-check: ignore` per image. Renovate
-  would have needed a self-run image and two tokens.
-- **CVE scanning in two places.** Trivy after every push (report only, or a
-  gate with `TRIVY_FAIL_ON`), and a daily scan of what `deploy` has pinned
-  that keeps one issue per affected image and closes it when a clean image
-  lands.
+- **The unit of change is a pointer.** Image sources are git submodules in `build/`. A new submodule SHA starts a build.
+  The SHA is the image tag. The pipeline does not rebuild a tag that the registry already has.
+- **The layer cache is in the registry, and the OS layer is new each day.** Builds use a buildx cache in the registry.
+  The cache tag is `buildcache`, next to the image. `BUILD_CACHE=false` turns it off. Builds always `--pull` the base image.
+- **Why the OS layer is new each day.** A cached `apt upgrade` or `apk upgrade` layer does not run again.
+  The build sets `APT_REFRESH` and `APK_REFRESH` to the current date, and the Dockerfiles use them before the upgrade.
+  Before this change, Trivy reported packages that already had a fix upstream.
+- **No persistent BuildKit daemon and no `if-not-present` pulls.** A pull-through cache (Harbor or zot) for docker.io and ghcr.io makes base pulls faster.
+  It also prevents Docker Hub rate limits.
+- **An own update checker, not Renovate.** It opens one MR per stack. Patch and minor updates merge automatically, and major updates wait.
+  `# image-check: ignore` excludes an image. Renovate needed a self-run image and two tokens.
+- **CVE scans in two places.** Trivy runs after each push. It only reports, or it is a gate with `TRIVY_FAIL_ON`.
+  A daily scan checks the images that `deploy` has pinned. It keeps one issue per affected image and closes it for a clean image.
 
 ### Security
 
-- **Minimal Proxmox token.** `infra/scripts/proxmox-api-token.sh` creates a
-  role with only what the playbooks need. Anything root-only is printed as
-  a command for a person to run.
-- **Secrets are per-value ansible-vault**, one `vault_<stack>.yml` per
-  stack. CI variables are protected, so merge request pipelines from
-  unprotected branches get no SSH key and no vault password: a contributor
-  can open an MR, but its pipeline deploys nothing.
-- **No free-form shell job.** An "adhoc" job that ran any command on any
-  host existed briefly and was removed: it was root-equivalent on every
-  host, triggered by a pipeline variable, with no reviewable diff.
-- **Host keys are not pinned.** LXCs get rebuilt and re-addressed, and a
-  committed `known_hosts` went stale every time. The cost is documented:
-  anything that takes over an IP receives what a deploy copies to it.
+- **Minimal Proxmox token.** `infra/scripts/proxmox-api-token.sh` makes a role with only the necessary rights.
+  It prints root-only steps as commands for a person.
+- **Each secret value is encrypted with ansible-vault.** There is one `vault_<stack>.yml` per stack.
+  CI variables are protected, so merge request pipelines from unprotected branches get no SSH key and no vault password.
+  A contributor can open an MR, but its pipeline deploys nothing.
+- **No job for free commands.** An "adhoc" job could run any command on any host for a short time. It was removed.
+  It had the same power as root on each host. A pipeline variable started it, and there was no diff to review.
+- **Host keys are not pinned.** LXCs get new addresses, and a committed `known_hosts` file became out of date each time.
+  The cost is that a system that takes an IP address receives what a deploy copies to it.
 
 ### CI runners
 
-- **One runner LXC by default, k3s optional.** A single LXC with Docker and
-  `gitlab-runner` is enough for most labs. With many builds and pipelines,
-  a 3-node k3s cluster runs builds and deploys in parallel on separate
-  runners, so a slow image build never holds up a deploy.
-- **The runner never lives on a host the pipeline deploys to.**
-- **GitLab CI, not GitHub Actions**, when the registry is internal-only:
-  cloud runners can't reach it, and exposing it for one push isn't worth it.
+- **One runner LXC by default, k3s optional.** One LXC with Docker and `gitlab-runner` is enough for most labs.
+  For many builds, a 3-node k3s cluster runs builds and deploys in parallel on separate runners.
+  Then a slow image build does not delay a deploy.
+- **Do not put the runner on a host that the pipeline deploys to.**
+- **GitLab CI, not GitHub Actions, for an internal registry.** Cloud runners cannot reach the registry.
+  It is not worth the effort to make the registry public for one push.
 
 ### Network and edge (optional)
 
-None of this is required; publishing and reverse proxy are your choice.
-What the original setup uses and why:
+This part is optional. You choose how to publish services. The original setup uses these parts:
 
-- **A VPS edge for public services.** The ISP gives DS-Lite (no own public
-  IPv4), so public traffic goes through a reverse proxy on a VPS with
-  WireGuard tunnels into the lab, with CrowdSec in front. Its resources are
-  YAML blueprints in their own repo, planned on MR and applied on merge.
-- **Split DNS at home.** A local AdGuard pair with a VIP resolves the
-  public names to an internal reverse proxy, so LAN clients never leave
-  the house.
-- **Admin access over Tailscale** subnet routers instead of open ports.
+- **A VPS edge for public services.** The ISP gives DS-Lite, which has no own public IPv4 address.
+  Public traffic goes through a reverse proxy on a VPS with WireGuard tunnels into the lab. CrowdSec is in front.
+  The resources are YAML blueprints in their own repo. CI plans them on an MR and applies them on merge.
+- **Split DNS at home.** A local AdGuard pair with a VIP resolves the public names to an internal reverse proxy.
+  LAN clients thus stay in the local network.
+- **Admin access through Tailscale** subnet routers instead of open ports.
 
 ### What was tried and dropped
 
-- Kubernetes for every app (storage didn't fit the hardware).
+- Kubernetes for every app (storage did not fit the hardware).
 - Renovate (more moving parts than an own checker).
 - A free-form "run a command on a host" CI job (too much blast radius).
 - A rollback button in CI (see Core concepts).
 
 ## History
 
-- **Early 2026:** the public edge first (a VPS reverse proxy with WireGuard
-  tunnels into the lab, resources as YAML blueprints).
-- **Spring 2026:** tried [Proxmox-GitOps](https://github.com/stevius10/Proxmox-GitOps)
-  and contributed multi-node cluster support upstream: a fix so
-  `PROXMOX_NODE` is honored in every role task instead of a hardcoded node
+- **Early 2026:** The public edge came first: a VPS reverse proxy with WireGuard tunnels and YAML blueprints.
+- **Spring 2026:** A test of [Proxmox-GitOps](https://github.com/stevius10/Proxmox-GitOps) included an upstream contribution for multi-node clusters.
+  The fix makes each role task use `PROXMOX_NODE` instead of a fixed node
   ([#303](https://github.com/stevius10/Proxmox-GitOps/pull/303), merged as
-  [#308](https://github.com/stevius10/Proxmox-GitOps/pull/308)). A
-  self-bootstrapping platform turned out to be more than this lab wanted.
-- **2026-09:** the deploy pipeline, in the style of the Ansible setup used
-  at work to manage 200+ HPC nodes: plain inventories, roles, one change
-  one effect. Since then about 690 commits and 260 merged MRs in deploy
-  alone, plus the build pipeline a week later.
-- **2026-10:** k3s for CI runners and the internal reverse proxy, after
-  Kubernetes for all apps was dropped.
-- **2026-11:** infra as its own repo with one shared inventory, the doctor,
-  cloud-init VMs and Clevis/Tang data disks.
+  [#308](https://github.com/stevius10/Proxmox-GitOps/pull/308)).
+  A platform that installs itself was more than this lab needed.
+- **2026-09:** The deploy pipeline uses the style of an Ansible setup at work for more than 200 HPC nodes: plain inventories, roles, and one effect per change.
+  Since then, deploy has about 690 commits and 260 merged MRs. The build pipeline came one week later.
+- **2026-10:** k3s for CI runners and the internal reverse proxy, after the end of Kubernetes for all apps.
+- **2026-11:** infra became its own repo with one shared inventory, the doctor, cloud-init VMs and Clevis/Tang data disks.
+- **2026-12:** File backups with restic.
 
 ## Trade-offs
 
-- **Not a one-click platform.** You choose and wire the reverse proxy,
-  SSO and monitoring yourself. Projects like
-  [Proxmox-GitOps](https://github.com/stevius10/Proxmox-GitOps) or
-  [urbex](https://github.com/urbforge/urbex) make more of those decisions
-  for you.
-- **GitLab CI only.** The pipelines are `.gitlab-ci.yml`.
-- **Deploys depend on GitLab** being up.
-- **Shared hosts share a snapshot.** Rolling back one LXC rolls back every
-  stack on it. Give critical services their own LXC.
-- **Manual steps by design:** root-only Proxmox features, rollback,
-  patching the GitLab host.
+- **Not a one-click platform.** You choose and connect the reverse proxy, SSO and monitoring.
+  [Proxmox-GitOps](https://github.com/stevius10/Proxmox-GitOps) and
+  [urbex](https://github.com/urbforge/urbex) make more of these decisions for you.
+- **GitLab CI only.** The pipelines are `.gitlab-ci.yml` files.
+- **Deploys need GitLab.**
+- **Stacks on a shared host share a snapshot.** A rollback of one LXC changes all its stacks. Give important services their own LXC.
+- **Some steps are manual:** root-only Proxmox functions, rollback, and patching of the GitLab host.
 
 ## What is verified
 
@@ -278,15 +231,14 @@ Details per repo: [infra/README.md](infra/README.md#what-is-verified),
 
 ### Requirements
 
-- Proxmox VE 8 or 9 with snapshot-capable storage, and a Debian 13 LXC template
-- A static address range your DHCP server doesn't hand out
+- Proxmox VE 8 or 9 with storage that supports snapshots, and a Debian 13 LXC template
+- A static address range that the DHCP server does not use
 - GitLab (gitlab.com or self-hosted) and one runner on your LAN
 - A workstation with Python 3, `ansible-core`, `git` and `ssh`
 
 ### Quick start
 
-The full walkthrough is [docs/proxmox-tutorial.md](docs/proxmox-tutorial.md).
-In short:
+For the full procedure, see [docs/proxmox-tutorial.md](docs/proxmox-tutorial.md). This is the short version:
 
 ```bash
 # 1. a minimal API token (run on a Proxmox node, as root)
@@ -324,6 +276,7 @@ ansible-playbook deploy/playbooks/deploy.yml --limit <host> -e stack_filter=<nam
 |---|---|
 | on merge | auto-deploy of the changed stacks, snapshot first |
 | daily | image update MRs (patch/minor auto-merge), CVE scan of the pinned images |
+| each night | restic backup of `/DATA` |
 | weekly | pending host updates in one issue |
 | by hand | `patch.yml`, `dist_upgrade.yml`, rollback, root-only Proxmox steps |
 
@@ -363,26 +316,30 @@ With none set, CI uses GitLab's own container registry.
 | `TRIVY_FAIL_ON` | unset | makes the build-time check a gate, e.g. `CRITICAL` |
 | `CVE_ISSUE_ON` | `fixable` | what opens an issue: `fixable` or `critical` |
 
+## Guides and decision records
+
+| Page | Content |
+|---|---|
+| [Proxmox tutorial](docs/proxmox-tutorial.md) | The full setup procedure |
+| [File backups with restic](docs/wiki/backups.md) | Install, check and restore backups |
+| [ADR 0001](docs/adr/0001-restic-file-backups.md) | Why the backups use restic and S3 |
+
 ## Roadmap
 
-- **Staging kept out of production runs** (`managed:!staging` in the
-  deploy jobs), running in the private original.
-- **The doctor for VMs.** It checks LXCs only so far.
+- **Keep staging out of production runs** (`managed:!staging` in the deploy jobs). This runs in the private original.
+- **The doctor for VMs.** The doctor checks only LXCs.
 
 ## Sanitized fork
 
-- Hostnames, domains, registry URLs, group and account names are
-  `example.com` / `example-org` placeholders.
-- IP addresses are documentation addresses; `infra/`'s example inventory
-  uses `192.168.1.x` and `pve1`/`app1`/`runner1`. Replace them with yours.
-- No secret is included. Every vault file ships as `.example` with
-  `CHANGE-ME` values, and every credential the pipelines use is a CI/CD
-  variable, documented in each repo's `.gitlab-ci.yml` header.
-- `build/`'s image sources are two sample projects, and `deploy/`'s stacks
-  are a representative handful (`ghost`, `homepage`, `vaultwarden`,
-  `auth`, `gitlab`, `dashboard`).
+- Hostnames, domains, registry URLs, group names and account names are placeholders (`example.com`, `example-org`).
+- IP addresses are documentation addresses. The inventory of `infra/` uses `192.168.1.x` and names such as `pve1`, `app1` and `runner1`.
+- Replace these addresses and names with your values.
+- The repo contains no secrets. Vault files are `.example` files with `CHANGE-ME` or `REPLACE_ME` values.
+- Credentials of the pipelines are CI/CD variables. The header of each `.gitlab-ci.yml` explains them.
+- `build/` has two sample projects. `deploy/` has a small selection of stacks
+  (`ghost`, `homepage`, `vaultwarden`, `auth`, `gitlab`, `dashboard`, and the unassigned database example `miniflux`).
 
-Each repo's README has a "What to change if you fork this" section.
+The READMEs of `deploy` and `build` have a section "What to change if you fork this".
 
 ## License
 

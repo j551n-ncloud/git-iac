@@ -1,18 +1,16 @@
 # deploy
 
-Ansible playbooks, run from a self-hosted GitLab CI pipeline, that update
-docker compose stacks on remote hosts over SSH.
+This repo has the Ansible playbooks that update Docker Compose stacks on remote hosts over SSH.
+A self-hosted GitLab CI pipeline runs them.
 
-A service is a `docker-compose.yml` in `compose/<name>/`. A host's
-`inventory/host_vars/<host>.yml` lists which stacks it runs. Pushing a
-compose change to `main` snapshots the target and deploys that stack,
-and nothing else.
+- A service is one `docker-compose.yml` in `compose/<name>/`.
+- `inventory/host_vars/<host>.yml` lists the stacks of a host.
+- A compose change on `main` snapshots the target and deploys only that stack.
 
-> **Public fork.** This is a sanitized copy of a private repo. Hostnames,
-> IPs (now RFC 5737 documentation addresses), domains and credentials
-> have been replaced with placeholders, and the stack list has been cut
-> to a representative handful. The playbooks, roles and pipeline are
-> unchanged. See [What to change if you fork this](#what-to-change-if-you-fork-this).
+> **Public fork.** This is a sanitized copy of a private repo. Hostnames, IP addresses
+> (RFC 5737 documentation addresses), domains and credentials are placeholders.
+> The stack list is a small selection.
+> See [What to change if you fork this](#what-to-change-if-you-fork-this).
 
 ```mermaid
 flowchart TB
@@ -66,23 +64,27 @@ flowchart TB
 
 ## Before you change anything in here
 
-- **A stack's directory basename is its compose project name**, which
-  prefixes volume and network names. Renaming the directory orphans the
-  data.
-- **`group_vars/` and `host_vars/` must stay inside `inventory/`.** At
-  the repo root Ansible ignores them silently and the run still exits 0.
-- **`gitlab` is never deployed by CI**, it runs the pipeline. Local runs
-  only, via `scripts/deploy_gitlab.sh`.
-- **CI runs on a k3s runner cluster** (Kubernetes executor, jobs tagged
-  `docker`), set up in
-  [j551n-ncloud/k3s-lxc](https://github.com/j551n-ncloud/k3s-lxc). The
-  former docker-executor runner LXCs are gone. A host alias for the
-  registry (`registry.example.com -> 192.0.2.4`) lives in the runner's
-  Helm values.
-- **Adopting a host needs a Proxmox ACL entry**, or its deploy fails
-  closed on a `403`.
+CAUTION: Do not rename a stack directory. Its name is the compose project name and the prefix of volumes and networks. A rename orphans the data.
 
-`playbooks/preflight.yml` asserts the first two.
+- **Keep `group_vars/` and `host_vars/` in `inventory/`.** In the repo root, Ansible ignores them and the run still exits with 0.
+- **CI does not deploy `gitlab`**, because GitLab runs the pipeline. Deploy it locally with `scripts/deploy_gitlab.sh`.
+- **CI runs on a k3s runner cluster** (Kubernetes executor, tag `docker`). [j551n-ncloud/k3s-lxc](https://github.com/j551n-ncloud/k3s-lxc) has the setup. It replaced the runner LXCs with the docker executor.
+- The Helm values of the runner have a host alias for the registry (`registry.example.com -> 192.0.2.4`).
+- **Each new host needs a Proxmox ACL entry.** Without it, the deploy stops with error `403`.
+
+`playbooks/preflight.yml` checks the first two points: the directory names and the place of the variables.
+
+## Backup files of a stack
+
+A stack can have two optional files next to its compose file. `docker_stack` copies them to the host:
+
+| File | Use |
+|---|---|
+| `backup-pre.sh` | The nightly backup runs it as root first. Use it for database dumps |
+| `backup-exclude` | restic does not back up the paths in this file |
+
+A change to these files does not recreate the stack. `compose/miniflux/` is a full example with a Postgres database. `compose/gitlab/` has a larger hook.
+See the [backup guide](../docs/wiki/backups.md).
 
 ## The three kinds of stack
 
@@ -92,10 +94,11 @@ flowchart TB
 | `roles/git_stack` | a whole git repo is the deployable unit, pinned by commit, with an image overlay on top | `dashboard` on `tools` |
 | `roles/gitlab_config` | settings that cannot go through compose at all | `gitlab` on `tools` |
 
-`git_stack` is the half the companion [`build`](../build) pipeline writes
-to: it builds the images, pushes them to the registry, and opens a merge
-request here that moves the `version:` pin and the image tags in
-`compose/dashboard/docker-compose.yml`. Merging deploys.
+`git_stack` is the part that the [`build`](../build) pipeline updates:
+
+1. The pipeline builds the images and pushes them to the registry.
+2. It opens a merge request here. The request changes the `version:` pin and the image tags in `compose/dashboard/docker-compose.yml`.
+3. The merge deploys the change.
 
 ## What to change if you fork this
 
@@ -109,21 +112,21 @@ request here that moves the `version:` pin and the image tags in
 | `ci-image/Dockerfile` | published to `ghcr.io/example-org/deploy-ci-image` |
 | `compose/*/` | the stacks themselves |
 
-CI/CD variables (`ANSIBLE_VAULT_PASSWORD`, `SSH_PRIVATE_KEY`,
-`PROXMOX_*`, `GITLAB_API_TOKEN`) are documented in the header of
-`.gitlab-ci.yml`. None of them are baked into a tracked file.
+The header of `.gitlab-ci.yml` explains the CI/CD variables:
+`ANSIBLE_VAULT_PASSWORD`, `SSH_PRIVATE_KEY`, `PROXMOX_*` and `GITLAB_API_TOKEN`.
+No tracked file contains their values.
 
 ## Reading the infra inventory
 
-This sample ships its own `inventory/hosts.ini`. The [`infra`](../infra)
-repo owns the host list in the full setup: set
-`inventory = ../infra/inventory, inventory/` in `ansible.cfg` and have CI
-clone infra next to this repo with the job token, and this repo's
-`inventory/` only adds stack variables and secrets. Secrets follow one
-pattern: `inventory/group_vars/production/vault_<stack>.yml`, one file per
-stack with one `!vault` value per key, committed only as `.yml.example`.
-See [infra/README.md](../infra/README.md#how-deploy-reads-this-inventory)
-and the [tutorial](../docs/proxmox-tutorial.md).
+This sample has its own `inventory/hosts.ini`. In the full setup, [`infra`](../infra) owns the host list:
+
+1. Set `inventory = ../infra/inventory, inventory/` in `ansible.cfg`.
+2. Let CI clone infra next to this repo with the job token.
+
+The inventory of this repo then adds only stack variables and secrets.
+Put secrets in `inventory/group_vars/production/vault_<stack>.yml`. Use one file per stack and one `!vault` value per key.
+Commit only the `.yml.example` files.
+See [infra/README.md](../infra/README.md#how-deploy-reads-this-inventory) and the [tutorial](../docs/proxmox-tutorial.md).
 
 ## Documentation
 

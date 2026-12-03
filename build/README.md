@@ -1,20 +1,14 @@
 # build
 
-Builds a fleet's own container images, pushes them to a container
-registry of your choice (GitLab's own by default, or zot, or Harbor),
-and opens a merge request against the companion `deploy` repo to bump
-the compose pins. Merging there deploys, same as
-any other change.
+This repo builds the container images, pushes them to a registry, and opens merge requests against `deploy`.
+The registry can be GitLab's own (default), zot or Harbor. A merge in `deploy` deploys the new image.
 
-Kept separate from `deploy` on purpose: `deploy` only ever consumes a
-pinned image reference. This repo is where one comes from.
+The repo is separate from `deploy` on purpose. `deploy` uses only pinned image references, and this repo makes them.
 
-> **Public fork.** This is a sanitized copy of a private repo. Hostnames,
-> registry URLs, group names and credentials have been replaced with
-> `example.com` placeholders, and the two real image sources have been
-> swapped for the sample projects under `projects/`. The pipeline logic,
-> the scripts and the tests are unchanged. See
-> [What to change if you fork this](#what-to-change-if-you-fork-this).
+> **Public fork.** This is a sanitized copy of a private repo. Hostnames, registry URLs,
+> group names and credentials are `example.com` placeholders.
+> Two sample projects in `projects/` replace the real image sources.
+> See [What to change if you fork this](#what-to-change-if-you-fork-this).
 
 ```mermaid
 flowchart TB
@@ -64,30 +58,24 @@ flowchart TB
 | Pick the registry | `REGISTRY_URL` and friends, nothing set = GitLab's registry, see [Registry](#registry) |
 | Pick the CVE scanner | `CVE_BACKEND=trivy` (default) or `harbor`, see [CVE scanning](#cve-scanning) |
 
-Nothing hand-lists which images exist, a tracked `Dockerfile` under a
-submodule is the only registration one needs.
+No list of images exists. A tracked `Dockerfile` in a submodule registers an image.
 
 ## How it works
 
 ### The unit of change is a pointer
 
-Source lives in its own repos and appears here as submodules under
-`projects/`. This repo stores only a SHA per submodule, the gitlink, and
-moving that SHA is what triggers everything else.
+The sources are in their own repos. Here, they are submodules in `projects/`.
+This repo stores only one SHA per submodule (the gitlink). A new SHA starts all other steps.
 
-That choice shapes the pipeline. `git diff --name-only` reports a
-submodule as a change to its own path, never to a file inside it, so
-`detect-changes` learns which submodule moved without fetching any
-submodule content, which matters because `dashboard` is private and needs
-an SSH identity to fetch at all. The cost is that it cannot tell what
-inside one moved either, so a multi-image submodule rebuilds all of its
-images whenever its pointer moves.
+`git diff --name-only` shows a submodule change only as its path.
+So `detect-changes` finds the changed submodules without a download of their content.
+This is important because `dashboard` is private and needs an SSH identity.
+The disadvantage is that a change rebuilds all images of a submodule with more than one image.
 
-It also means a pointer moved backwards silently un-ships a change:
-nothing fails, the pipeline is green, and the fix simply is not in the
-image. `sync-submodule.sh` refuses to bump from a detached HEAD for
-that reason, and `submodule-check` proposes bumps as a merge request
-rather than as commands to retype.
+CAUTION: Do not move a pointer backwards. The pipeline stays green, but the image loses the newer change.
+
+`sync-submodule.sh` refuses a detached HEAD for this reason.
+`submodule-check` proposes new pointers as a merge request.
 
 ### What a push to main does
 
@@ -99,25 +87,21 @@ rather than as commands to retype.
 | `check` | `trivy-check` | Trivy on the images just pushed, report only unless `TRIVY_FAIL_ON` is set |
 | `open-mr` | `open-deploy-mr` | bumps the pins in `services/deploy`, one merge request per stack |
 
-Merging that merge request is what redeploys, via deploy's own
-auto-deploy.
+The merge of this request starts the automatic deploy of `deploy`.
 
 ### How an image gets its name and tag
 
-`discover-images.sh` names an image after its submodule, or
-`<submodule>-<subdir>` when the `Dockerfile` is nested. Two contexts
-resolving to one name is an error rather than a warning, both would
-push the same registry tag.
+`discover-images.sh` gives an image the name of its submodule.
+For a nested `Dockerfile`, the name is `<submodule>-<subdir>`.
+Two images with the same name cause an error, because both would push the same registry tag.
 
-`build-images.sh` tags each image with the submodule's own short commit
-SHA, and skips the build when the registry already holds that tag, so the
-same source is a no-op however often it runs. `FORCE_REBUILD=true`
-overrides that, which is right for a rebuild against a patched base
-image and wrong under a stack that already deployed the tag.
+`build-images.sh` uses the short commit SHA of the submodule as the tag.
+It skips the build if the registry already has the tag. `FORCE_REBUILD=true` forces a build.
 
-The full reference, whichever registry, is what ends up in
-`built_images.env`, and so in the deploy repo's compose file. GitLab's
-registry puts the project in the path, Harbor and zot do not:
+CAUTION: Do not use `FORCE_REBUILD` for a tag that a stack already uses. Use it only to rebuild with a patched base image.
+
+`built_images.env` and the compose file of deploy contain the full reference.
+GitLab's registry has the project in the path. Harbor and zot do not:
 
 | Registry | Image reference |
 |---|---|
@@ -125,45 +109,39 @@ registry puts the project in the path, Harbor and zot do not:
 | Harbor | `registry.example.com/<project>/<image>:<sha>` |
 | zot | `registry1.example.com:5000/<project>/<image>:<sha>` |
 
-Two files carry the result forward: `built_images.env` for the image
-tags, `built_submodules.tsv` for the checkout pins. `open_deploy_mr.py`
-bumps both, and only ever edits something already pointing at this
-exact artifact, never creating a stack and never guessing.
+Two files pass on the result:
+
+- `built_images.env` has the image tags.
+- `built_submodules.tsv` has the checkout pins.
+
+`open_deploy_mr.py` changes both pins. It changes only lines that already point at this artifact.
+It does not create a stack.
 
 ### Two ways to build, one code path
 
-`build-and-push` runs on a push, `rebuild` is the manual lever
-(`REBUILD_SUBMODULES`, `FORCE_REBUILD`) so recovering never requires an
-empty submodule bump. Both run `build-images.sh`.
+- `build-and-push` runs on a push.
+- `rebuild` is the manual job (`REBUILD_SUBMODULES`, `FORCE_REBUILD`). You do not need an empty submodule change to recover.
 
-`open-deploy-mr` names neither in `needs:`. A manual job named there
-skips its dependents whenever nobody plays it, so this one waits on
-stage order instead and collects artifacts from whichever producer
-actually ran.
+Both jobs run `build-images.sh`.
+
+`open-deploy-mr` does not list these jobs in `needs:`. A manual job in `needs:` skips its dependents if nobody starts it.
+So this job waits for the stage order and collects the artifacts of the job that ran.
 
 ### Why the rules look paranoid
 
-A push to `main` is the thing that publishes, so what may cause one is
-the whole of this repo's security surface. A scheduled pipeline still
-has `CI_COMMIT_BRANCH == main`, so without an explicit refusal it would
-satisfy `.main_only` and start pushing images on a timer. Hence the
-workflow rules letting a schedule create a pipeline for only the two
-named tasks, the separate `schedule -> never` guard on every publishing
-job on top of that, and `tests/test_pipeline.py` asserting both halves
-so neither can be quietly dropped in an edit.
+A push to `main` publishes images. So the rules that permit a push are the main security boundary of this repo.
 
-The same reasoning covers the rest. Merge request pipelines run `test`
-only. `resource_group` serialises registry pushes and merge request
-writes, separately, so neither queues behind the other. The daily bump
-opens a merge request and never commits to `main`, and a test keeps it
-from merging what it opens. Jobs are deliberately not `interruptible`,
-because `detect-changes` only diffs its own push range, so a cancelled
-pipeline would take an unbuilt bump with it.
+- A scheduled pipeline also has `CI_COMMIT_BRANCH == main`. Without a guard, it would push images on a timer.
+- The workflow rules let a schedule start a pipeline only for two named tasks.
+- Each publishing job also has a `schedule -> never` guard. `tests/test_pipeline.py` checks both.
+- Merge request pipelines run only `test`.
+- `resource_group` puts registry pushes and merge request writes in separate queues.
+- The daily change opens a merge request and does not commit to `main`. A test prevents that it merges its own request.
+- Jobs are not `interruptible`. `detect-changes` compares only its own push range, so a cancelled pipeline would lose a change that is not built.
 
 ## Registry
 
-`scripts/registry.py` is the one place that decides where images go. It
-reads these variables, first match wins:
+`scripts/registry.py` decides where the images go. It reads these variables, and the first match wins:
 
 | Setting | New name | Old name (still works) | GitLab default |
 |---|---|---|---|
@@ -172,29 +150,22 @@ reads these variables, first match wins:
 | login | `REGISTRY_USER` | `HARBOR_ROBOT_USER` | `CI_REGISTRY_USER` |
 | password or token | `REGISTRY_PASSWORD` (or `REGISTRY_TOKEN`) | `HARBOR_ROBOT_TOKEN` | `CI_REGISTRY_PASSWORD`, else `CI_JOB_TOKEN` |
 
-- **Nothing set, running in GitLab CI**: the instance's own container
-  registry. Images go to `$CI_REGISTRY_IMAGE/<image>:<tag>` and the job
-  logs in with its own credentials. There is nothing to create or install.
-- **`REGISTRY_*` set**: that registry, any OCI registry (zot, Harbor,
-  Gitea, ...). `REGISTRY_PROJECT` may be empty for a registry that allows
-  images at its root (zot), the images are then `host/<image>:<tag>`.
-- **Only the old `HARBOR_*` set**: unchanged. An existing Harbor setup
-  needs no edit, and `REGISTRY_*` names win over `HARBOR_*` as soon as
-  both exist. The variables are resolved one by one, so a half-migrated
-  setup still resolves.
+- **No variable set in GitLab CI:** The job uses the container registry of the GitLab instance.
+  Images go to `$CI_REGISTRY_IMAGE/<image>:<tag>`, and the job logs in with its own credentials. You do not need to install anything.
+- **`REGISTRY_*` set:** The job uses that registry. It can be any OCI registry (zot, Harbor, Gitea, and others).
+  `REGISTRY_PROJECT` can be empty for a registry that permits images at its root (zot). Then the images are `host/<image>:<tag>`.
+- **Only `HARBOR_*` set:** An existing Harbor setup works without a change.
+  `REGISTRY_*` has priority over `HARBOR_*`. The job resolves each variable separately, so a partial migration also works.
 
-The registry in the deploy repo's `image:` lines has to be the same one
-the build pushes to: `open_deploy_mr.py` only edits a line that already
-points at this exact path, and says so and skips when none does. Moving
-to another registry therefore means changing the pins in deploy once, by
-hand, and from then on the merge requests follow.
+The `image:` lines of deploy must use the same registry as the build.
+`open_deploy_mr.py` changes only lines with this exact path. If there are none, it reports this and skips the image.
+To move to another registry, change the pins in deploy manually one time.
 
 ## CVE scanning
 
-Two scanners, one issue logic. Either way there is one GitLab issue per
-affected image (label `cve-scan`), updated in place by every run and
-closed automatically when the image is clean. `CVE_ISSUE_ON` picks what
-opens one: `fixable` (default, a patched version exists) or `critical`.
+There are two scanners with the same issue rules. Each affected image has one GitLab issue (label `cve-scan`).
+Each run updates the issue, and the issue closes when the image is clean.
+`CVE_ISSUE_ON` sets what opens an issue: `fixable` (default, a patched version exists) or `critical`.
 
 | `CVE_BACKEND` | Job | Where the results come from |
 |---|---|---|
@@ -203,40 +174,29 @@ opens one: `fixable` (default, a patched version exists) or `critical`.
 
 Trivy backend details:
 
-- It scans what is **deployed**, not what was last built. An image that
-  was built but never merged into deploy is not scanned here, the
-  build-time check below covers that moment.
-- The registry login reaches Trivy as `TRIVY_USERNAME` and
-  `TRIVY_PASSWORD`, never on a command line. Severities are
-  `HIGH,CRITICAL` unless `TRIVY_SEVERITY` says otherwise, so the totals in
-  an issue are not all-severity counts. A registry on plain HTTP or with
-  a self-signed certificate needs `TRIVY_INSECURE=true`.
-- The vulnerability database is kept in the CI cache (`TRIVY_CACHE_DIR`,
-  `.trivycache/`). ghcr.io rate limits the download, and a Kubernetes
-  runner needs a distributed cache set up for the cache to persist.
-  `TRIVY_DB_REPOSITORY` points it at a mirror.
-- It needs `DEPLOY_READ_TOKEN`: a read-only project access token on the
-  deploy repo (Reporter, `read_api`). Deliberately not
-  `DEPLOY_API_TOKEN`: the scheduled jobs must not hold a token that can
-  open merge requests there, and a test enforces that.
-- Scope is every image under the build's registry path. In a Harbor
-  project shared with images nothing here builds, set `CVE_IMAGE_NAMES` to
-  the names you build, or use the Harbor backend, which scopes by this
-  repo's submodules.
-- A scan that cannot run (expired password, registry down) fails the
-  job and leaves the issues as they are: not scanned is unknown, not
-  clean.
+- It scans the **deployed** images. The build-time check below covers images that are built but not merged.
+- Trivy gets the registry login as `TRIVY_USERNAME` and `TRIVY_PASSWORD`, not on the command line.
+- The default severities are `HIGH,CRITICAL`. `TRIVY_SEVERITY` changes them. So the totals in an issue do not include all severities.
+- A registry with plain HTTP or a self-signed certificate needs `TRIVY_INSECURE=true`.
+- The vulnerability database is in the CI cache (`TRIVY_CACHE_DIR`, `.trivycache/`), because ghcr.io limits the downloads.
+  A Kubernetes runner needs a distributed cache to keep it. `TRIVY_DB_REPOSITORY` sets a mirror.
+- It needs `DEPLOY_READ_TOKEN`: a read-only project access token on deploy (Reporter, `read_api`).
+  Do not use `DEPLOY_API_TOKEN`. Scheduled jobs must not have a token that can open merge requests, and a test checks this.
+- It scans all images under the registry path of the build. A Harbor project can also contain other images.
+  In this case, set `CVE_IMAGE_NAMES`, or use the Harbor backend, which uses the submodules of this repo.
+- If a scan cannot run (expired password, registry down), the job fails and does not change the issues.
+  An image that was not scanned is unknown, not clean.
 
-Set up once in Settings > CI/CD > Schedules: a daily cron and the
-variable `SCHEDULE_TASK=cve-scan` (plus `CVE_BACKEND=harbor` for the
-Harbor backend).
+To set up the scan:
+
+1. Open Settings > CI/CD > Schedules.
+2. Make a daily schedule with the variable `SCHEDULE_TASK=cve-scan`.
+3. For the Harbor backend, also set `CVE_BACKEND=harbor`.
 
 ### Trivy check at build time
 
-`trivy-check` runs after `build-and-push` (or a manual `rebuild`) and
-before `open-deploy-mr`, scanning exactly the images that were just
-pushed. It prints the worst findings per image into the job log and keeps
-the full JSON in `trivy-reports/` as an artifact for a week.
+`trivy-check` runs after `build-and-push` or `rebuild`, and before `open-deploy-mr`. It scans the images that were just pushed.
+The job log shows the worst findings per image. The full JSON stays in `trivy-reports/` as an artifact for one week.
 
 | Variable | Effect |
 |---|---|
@@ -245,29 +205,25 @@ the full JSON in `trivy-reports/` as an artifact for a week.
 | `TRIVY_SEVERITY` | which severities are reported, default `HIGH,CRITICAL` |
 | `TRIVY_CHECK=false` | skips the job |
 
-Both Trivy jobs run in `aquasec/trivy` pinned to an exact version (check
-the Trivy releases and security advisories before first use or a bump),
-because the CI image has no Trivy. That image has no Python, so the jobs
-add `python3` at start with `apk`. To avoid depending on a package mirror
-at job time, bake Trivy into your own CI image and change `image:`.
+Both Trivy jobs use `aquasec/trivy` with an exact version, because the CI image has no Trivy.
+Check the Trivy releases and security advisories before the first use and before each version change.
+The Trivy image has no Python, so the jobs install `python3` with `apk`.
+To avoid a package mirror at job time, add Trivy to your own CI image and change `image:`.
 
 ## Why GitLab CI and not GitHub Actions
 
-A registry on a private network is unreachable from GitHub's cloud
-runners, and exposing it just to let one push isn't worth doing. So the
-build runs on a self-hosted runner on the same network, tag `build`:
-a `k3s-build-runner` on a k3s cluster (Kubernetes executor, privileged
-pods for dind), set up in
-[j551n-ncloud/k3s-lxc](https://github.com/j551n-ncloud/k3s-lxc), separate
-from `deploy`'s `k3s-runner` so a slow image build never queues behind a
-fleet deploy. It replaced docker-executor runner LXCs; a host alias for
-`registry.example.com -> 192.0.2.4` is part of its config.
+GitHub's cloud runners cannot reach a registry on a private network. It is not worth the effort to make the registry public for one push.
+So a self-hosted runner in the same network (tag `build`) runs the build.
+
+- It is a `k3s-build-runner` on a k3s cluster (Kubernetes executor, privileged pods for dind).
+- [j551n-ncloud/k3s-lxc](https://github.com/j551n-ncloud/k3s-lxc) has the setup. It replaced runner LXCs with the docker executor.
+- It is separate from the `k3s-runner` of deploy. So a slow image build does not delay a deploy.
+- Its configuration has a host alias for `registry.example.com -> 192.0.2.4`.
 
 ## What to change if you fork this
 
-The scripts under `scripts/` hold no infrastructure literals. Everything
-they need arrives as an environment variable, so the logic is portable
-as-is. What is hardcoded, and has to be edited, is this:
+The scripts in `scripts/` contain no infrastructure values. They read them from environment variables.
+Change these fixed values:
 
 | Where | What |
 |---|---|
@@ -278,20 +234,16 @@ as-is. What is hardcoded, and has to be edited, is this:
 | `.gitlab-ci.yml`, `.gitlab/ci/cve-scan.yml` | the pinned `aquasec/trivy` tag |
 | `vault.yml.example` | copy to `vault.yml` (gitignored) and fill in |
 
-Everything else is a CI/CD variable, documented in the header of
-`.gitlab-ci.yml`: the registry (`REGISTRY_URL`, `REGISTRY_PROJECT`,
-`REGISTRY_USER`, `REGISTRY_PASSWORD`, or none of them for GitLab's own, or
-the old `HARBOR_*` names), `DEPLOY_API_TOKEN`, `DEPLOY_READ_TOKEN`,
-`BUILD_API_TOKEN`, `GIT_SSH_PRIVATE_KEY`, and the optional `CVE_BACKEND`,
-`CVE_ISSUE_ON`, `CVE_IMAGE_NAMES`, `TRIVY_SEVERITY`, `TRIVY_FAIL_ON`,
-`TRIVY_CHECK`. None of them are baked into a tracked file.
+All other settings are CI/CD variables. The header of `.gitlab-ci.yml` explains them, and no tracked file contains their values:
 
-The Trivy image is pinned by version and digest
-(`aquasec/trivy:0.76.2@sha256:8f6bb9...`). Keep the digest when you bump it:
-the Trivy ecosystem had a supply-chain compromise in March 2026 (fixed in
-0.69.3), and several later advisories were fixed up to 0.72.0, so check the
-[Trivy security advisories](https://github.com/aquasecurity/trivy/security/advisories)
-before changing the pin.
+- The registry: `REGISTRY_URL`, `REGISTRY_PROJECT`, `REGISTRY_USER`, `REGISTRY_PASSWORD`. Set none of them for GitLab's own registry, or use the old `HARBOR_*` names.
+- Tokens and keys: `DEPLOY_API_TOKEN`, `DEPLOY_READ_TOKEN`, `BUILD_API_TOKEN`, `GIT_SSH_PRIVATE_KEY`
+- Optional: `CVE_BACKEND`, `CVE_ISSUE_ON`, `CVE_IMAGE_NAMES`, `TRIVY_SEVERITY`, `TRIVY_FAIL_ON`, `TRIVY_CHECK`
+
+The Trivy image has a pinned version and digest (`aquasec/trivy:0.76.2@sha256:8f6bb9...`).
+Keep the digest when you change the version. The Trivy ecosystem had a supply-chain compromise in March 2026 (fixed in 0.69.3).
+More advisories had fixes up to 0.72.0.
+Check the [Trivy security advisories](https://github.com/aquasecurity/trivy/security/advisories) before you change the pin.
 
 ## Tests
 
@@ -299,21 +251,18 @@ before changing the pin.
 python3 -m unittest discover -s tests
 ```
 
-Standard library only, no pytest, no Docker, about eight seconds. That
-constraint is the point: the CI job needs nothing beyond an interpreter,
-so there is no reason not to run it before pushing.
+The tests use only the standard library, without pytest or Docker. They take about eight seconds.
+The CI job needs only a Python interpreter, so run the tests before each push.
 
-Fixtures for the Trivy tests are plain JSON under `tests/fixtures/`.
+The fixtures for the Trivy tests are JSON files in `tests/fixtures/`.
 
-`scripts/` is where this repo's real decisions live, which directories
-become images, which tags get skipped, what gets written to the deploy
-repo, and pushing to `main` is what builds and opens merge requests
-there. So the scripts are tested directly: `fake_gitlab.py` stands in
-for the API, `test_build_images.py` stubs `docker`, `test_trivy.py` stubs
-`trivy`, `test_registry.py` covers the registry resolution (new names, old
-`HARBOR_*` fallback, GitLab versus Harbor and zot image paths), and
-`test_pipeline.py` asserts properties of `.gitlab-ci.yml` that are easy
-to drop in an edit and invisible until something ships wrong.
+The scripts make the important decisions: which directories become images, which tags to skip, and what to write to deploy.
+So the tests run the scripts directly:
+
+- `fake_gitlab.py` replaces the API.
+- `test_build_images.py` replaces `docker`, and `test_trivy.py` replaces `trivy`.
+- `test_registry.py` covers the registry settings: new names, the old `HARBOR_*` names, and the image paths of GitLab, Harbor and zot.
+- `test_pipeline.py` checks properties of `.gitlab-ci.yml` that an edit can remove without a visible error.
 
 ## License
 
