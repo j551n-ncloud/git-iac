@@ -166,7 +166,7 @@ See the [reference](docs/wiki/reference.md) for more examples and all settings.
 | [Reference](docs/wiki/reference.md) | Files, schedule, extensions and registry settings |
 | [Backups](docs/wiki/backups.md) | Install, check and restore backups |
 | [What is verified](docs/wiki/verified.md) | The tested parts |
-| [Decision records](docs/adr) | ADR 0001 to 0008: backups, no setup wizard, Compose, deploys, CI limits, updates, image tags, GitLab |
+| [Decision records](docs/adr) | ADR 0001 to 0009: backups, no setup wizard, Compose, deploys, CI limits, updates, image tags, GitLab, step by step adoption |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

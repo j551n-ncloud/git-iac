@@ -5,6 +5,7 @@
 | Status | Accepted |
 | Date | 2026-12-03 |
 | Replaces | `infra/bin/onboard` (beta, pull requests #12 and #18) |
+| Related | [ADR 0009](0009-adopt-step-by-step.md): adopt the repo step by step |
 | Guide | [Proxmox tutorial](../proxmox-tutorial.md), step 2 |
 
 ## Context
