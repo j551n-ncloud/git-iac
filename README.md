@@ -174,7 +174,7 @@ See the [reference](docs/wiki/reference.md) for more examples and all settings.
 
 - [x] File backups with restic
 - [x] Compose example with a database
-- [ ] Keep staging out of production runs (`managed:!staging` in the deploy jobs)
+- [x] Keep staging out of production runs (`managed:!staging` in the deploy jobs)
 - [ ] The doctor for VMs (it checks only LXCs)
 - [ ] More tests in the pipelines ([#8](https://github.com/j551n-ncloud/git-iac/issues/8))
 

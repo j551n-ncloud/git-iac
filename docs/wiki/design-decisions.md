@@ -34,7 +34,8 @@ These decisions come from the operation of the original setup.
   `patch.yml` does full upgrades for one host at a time. It takes a snapshot first and reboots only when necessary.
   A weekly report keeps one GitLab issue with the pending updates. The issue closes automatically.
 - **Patch the GitLab host locally.** A patch from CI restarts the GitLab that runs the job.
-- **Staging is a normal host.** It is an LXC in the `[staging]` group. Give it stacks and deploy the branch manually.
+- **Staging is a normal host.** It is an LXC in the `[staging]` group. Give it stacks and deploy the branch manually with `--limit <staging host>`.
+  The `deploy` job, `auto-deploy` and `fleet-report` skip the `[staging]` group.
   Merge when the result is correct. Staging has its own secrets (`group_vars/staging`) and does not use production secrets.
   Delete the LXC when you do not need it.
 - **VMs come from a cloud image through the API.** Each node has a Debian 13 genericcloud template. The image import is the only root step.
