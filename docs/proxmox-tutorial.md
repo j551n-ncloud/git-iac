@@ -102,7 +102,15 @@ If a container needs `keyctl`, add it afterwards as root on the node:
 
 ## 2. Fill in the inventory
 
-Everything is an example until you change it:
+`bin/onboard` does most of this step. It checks your tools, asks for your values, and shows the changes as a diff.
+It writes only after you say yes. It also makes `.vault_pass.txt` in `infra/` and `deploy/` if the file is missing.
+
+```
+bin/onboard --check    # show what would change, write nothing
+bin/onboard
+```
+
+To do the step by hand, change these files. Everything is an example until you change it:
 
 | File | Change |
 |---|---|
