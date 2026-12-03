@@ -80,7 +80,7 @@ flowchart LR
 | **One inventory** | `infra/inventory`: a host is one line (name, IP, node, vmid, sizes that differ). `deploy` reads it (`inventory = ../infra/inventory, inventory/`, cloned read-only in CI) | Hosts are defined once. infra decides which machines exist, deploy decides what runs on them |
 | **A service is a compose file** | `deploy/compose/<name>/docker-compose.yml`, listed in the host's `host_vars` | Upstream compose files run as they are. Debugging is `docker compose logs` on the host, not a platform layer |
 | **You choose where a stack runs** | Add it to an existing LXC, or create a new one from one inventory line | Small services share a host, critical or hardware-bound ones get their own, without one container per service by force |
-| **Merge = deploy** | Push to `main` deploys only the stacks the push changed, after lint, compose-lint, unit tests and preflight | One change, one predictable effect. A README-only commit deploys nothing |
+| **Merge = deploy** | Push to `main` deploys only the stacks the push changed, after lint, compose-lint and preflight | One change, one predictable effect. A README-only commit deploys nothing |
 | **Snapshot before every deploy** | Proxmox snapshot of the target, the last 3 kept | A bad deploy is one snapshot rollback away |
 | **Rollback stays manual** | No rollback job in CI | A compromised CI should not be able to roll hosts back |
 | **Pinned images, updates as MRs** | A daily job opens one MR per stack for a newer tag. Patch and minor auto-merge, majors wait | Fixes arrive by themselves, breaking changes need a person |
@@ -121,7 +121,7 @@ These decisions come from the operation of the original setup.
 
 ### Delivery
 
-- **A merge deploys automatically, with guards.** lint, compose-lint, unit tests and preflight must pass.
+- **A merge deploys automatically, with guards.** lint, compose-lint and preflight must pass.
   Shared logic (`roles/`, `playbooks/`, `group_vars/`) does not deploy automatically.
   CI must not deploy the GitLab stack, because CI runs on it. Each target gets a snapshot first.
 - **Preflight finds silent errors.** `group_vars/` and `host_vars/` must be in `inventory/`.
@@ -221,7 +221,7 @@ This part is optional. You choose how to publish services. The original setup us
 | **In production, in the private original** | creating LXCs with `bin/kickstart`, bootstrap, base and unattended upgrades, `patch.yml`, deploy with snapshot and auto-deploy, the image update MRs, build with Harbor and its CVE scan, k3s runners |
 | **Run on a real Proxmox in the private original, then ported** | the doctor, cloud-init VMs, Tang, LUKS with Clevis including reboot, Tang down, recovery and the refusal to format a non-blank disk (2026-11-30, see [infra/README.md](infra/README.md#what-is-verified)) |
 | **Run nightly in the private original since 2026-12-01, then ported** | restic backup of `/DATA` to S3 on 7 hosts, one restore test; the weekly prune has not run yet |
-| **Run here** | `ansible-inventory --graph`, `--syntax-check` on every playbook, `bash -n` on every script, Jinja rendering of the k3s templates, the unit tests in `build/` and `deploy/`, `proxmox-api-token.sh` against a stand-in for `pveum` |
+| **Run here** | `ansible-inventory --graph`, `--syntax-check` on every playbook, `bash -n` on every script, Jinja rendering of the k3s templates, the unit tests in `build/`, `proxmox-api-token.sh` against a stand-in for `pveum` |
 | **Tested** | the `gitlab_runner` role, the first-node handling in `k3s`, the `zot` role, the k3s registry mirror options, the Trivy jobs |
 
 Details per repo: [infra/README.md](infra/README.md#what-is-verified),
