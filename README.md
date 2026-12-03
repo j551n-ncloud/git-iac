@@ -117,12 +117,6 @@ This is the short version. The [tutorial](docs/proxmox-tutorial.md) has the full
    ```
 
 2. Set your network, nodes and deploy key. Change the files in step 2 of the [tutorial](docs/proxmox-tutorial.md).
-   For a new homelab, the optional script `infra/bin/onboard` (beta) can do this for you:
-
-   ```bash
-   infra/bin/onboard
-   ```
-
 3. Do the steps in this example:
 
 ```bash
@@ -172,7 +166,7 @@ See the [reference](docs/wiki/reference.md) for more examples and all settings.
 | [Reference](docs/wiki/reference.md) | Files, schedule, extensions and registry settings |
 | [Backups](docs/wiki/backups.md) | Install, check and restore backups |
 | [What is verified](docs/wiki/verified.md) | The tested parts |
-| [Decision records](docs/adr) | ADR 0001: file backups with restic to S3 |
+| [Decision records](docs/adr) | ADR 0001 to 0008: backups, no setup wizard, Compose, deploys, CI limits, updates, image tags, GitLab |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

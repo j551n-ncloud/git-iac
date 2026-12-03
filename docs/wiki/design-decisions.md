@@ -1,7 +1,7 @@
 # Design decisions
 
 This page gives the reasons for the design of git-iac.
-Formal records are in [docs/adr](../adr).
+Formal records are in [docs/adr](../adr/README.md).
 
 ## Core concepts
 
@@ -118,6 +118,7 @@ This part is optional. You choose how to publish services. The original setup us
 - Renovate (more moving parts than an own checker).
 - A free-form "run a command on a host" CI job (too much blast radius).
 - A rollback button in CI (see Core concepts).
+- A setup wizard (`bin/onboard`), see [ADR 0002](../adr/0002-no-setup-wizard.md).
 
 ## Trade-offs
 
