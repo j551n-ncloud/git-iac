@@ -477,9 +477,10 @@ deploy:
       when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       when: manual
-  # No `needs:` on a staging job. There are no staging hosts, so such a
-  # job could only ever be a no-op (or a hard error), and gating
-  # production behind it would be false confidence rather than a test.
+  # No `needs:` on a staging job. Staging is by hand: deploy the branch
+  # with --limit <staging host> before merging. The default limit and
+  # auto-deploy leave the staging group out, so a stopped or deleted
+  # staging LXC can't fail a prod run.
   needs:
     - lint
     - compose-lint
