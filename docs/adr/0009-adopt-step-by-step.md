@@ -26,27 +26,37 @@
 4. Each part is optional and comes later when needed: runners, registry, k3s, VMs, Tang, backups.
 5. A new homelab uses the same path. It starts with one host and adds the next ones.
 6. A full move is never necessary. Hosts and stacks can stay outside the repo for as long as the user wants.
+7. The repo takes over an existing guest in place. It does not build a second system next to the lab.
 
-## Two rails, not a move now
+## One rail that grows, not two rails
 
-In an existing homelab, the repo runs on a second rail next to the current setup.
-The old rail keeps running. The user moves one host or one stack to the new rail when it is ready.
+The repo grows into the existing lab. An existing guest becomes one inventory line, and the repo does not create it again.
+There is one system, and it covers more of the lab with each step.
 
-| | This repo | A platform that installs itself |
-|---|---|---|
-| Start | One host or one stack | The platform must own the setup from the start |
-| Existing hosts | Run next to the managed ones | Move now, or the old and the new parts get in the way of each other |
-| Speed of the move | The choice of the user | The pace of the platform |
-| Stop after a step | The lab still works | A half move is hard to keep |
+Platforms that install themselves put a second rail next to the existing lab.
+To manage a service, you define it again in the model of the platform, and the platform creates a new guest for it.
+Until everything is moved, the old lab and the platform run side by side as two systems.
+With these platforms, you must move now, or you keep two systems.
+With this repo, you can move everything, but you do not need to.
 
-In short: you can move everything into the repo, but you do not need to.
-See the [trade-offs](../wiki/design-decisions.md#trade-offs) for the projects that make more decisions for you.
+| | This repo | [Proxmox-GitOps](https://github.com/stevius10/Proxmox-GitOps) | [urbex](https://github.com/urbforge/urbex) |
+|---|---|---|---|
+| Start | One inventory line for a host that already runs | Bootstraps itself from a local Docker environment, then deploys its own `config` container to Proxmox | `urbex bootstrap` installs the platform services as LXCs: Forgejo, Komodo, Technitium, Keycloak, monitoring |
+| An existing guest | Stays as it is. `provision.yml` compares it and never changes it | Its docs do not describe the adoption of a container that it did not create | Its docs do not describe adoption. A base service name that already exists stops the bootstrap |
+| Unit of a service | The upstream compose file, as it is | A container definition in `libs/`: `container.env` and a Cinc (Chef) recipe | A service in `urbex.yaml`. The compose file is generated and overwritten |
+| Other containers on a managed host | Stay as they are | Not described | One LXC for each service. A service removed from `urbex.yaml` loses its LXC on the next apply |
+| Free addresses | The doctor checks them before a create (ping, ARP, inventory) | Not described | Its docs say that addresses are not checked |
+
+Status of the comparison: the README and docs of both projects on 2026-12-03.
+Both projects make more decisions for you, see the [trade-offs](../wiki/design-decisions.md#trade-offs).
+If a project adds adoption of existing guests, update this table.
 
 ## Rejected options
 
 | Option | Reason |
 |---|---|
 | A setup that builds the whole lab in one run (#15, `bin/setup`) | It needs an empty Proxmox, and one failure stops all parts |
+| A platform next to the existing lab | Two systems until the move is complete, see the table above |
 | A setup wizard (`bin/onboard`) | See [ADR 0002](0002-no-setup-wizard.md) |
 | Rebuild all hosts from the repo on the first day | Downtime for all services, and no way back to the old state |
 
