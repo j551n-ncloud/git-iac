@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""First setup of git-iac on your workstation (tutorial steps 0 and 2).
+"""First setup of git-iac on your workstation (tutorial steps 0 and 2). BETA, optional.
+
+Use it only for a new homelab, on a fresh clone that still has the sample
+values. On an existing setup, it asks before it changes anything, and with
+--yes it stops (add --force to continue anyway).
 
   bin/onboard            check the tools, ask for your values, show the changes, write them after a yes
   bin/onboard --check    the same, but write nothing
   bin/onboard --yes      no questions: keep the current values, write the vault password files
+  bin/onboard --force    with --yes: continue on a repo that is not the sample anymore
 
 It changes only the example values in the files below, and only the keys it
 names. It shows a diff first. It creates .vault_pass.txt in infra/ and deploy/
@@ -31,6 +36,7 @@ NODES = INFRA / "inventory/05-proxmox"
 RUNNER = INFRA / "inventory/group_vars/ci_runner/vars.yml"
 DEPLOY_KEY_DEFAULT = DEPLOY / "roles/host_bootstrap/defaults/main.yml"
 PLACEHOLDER_KEY = "EXAMPLEKEY"
+SAMPLE_NODES = [("pve1", "192.168.1.2"), ("pve2", "192.168.1.3"), ("pve3", "192.168.1.4")]
 
 TOOLS = {
     "git": "install git",
@@ -255,6 +261,11 @@ def plan(v):
     return changes
 
 
+def new_setup():
+    """True while the repo still has the sample deploy key and the sample nodes."""
+    return PLACEHOLDER_KEY in current(ALL.read_text(), "deploy_public_key") and read_nodes(NODES.read_text()) == SAMPLE_NODES
+
+
 def guests_on_unknown_nodes(names):
     """Host lines that name a node which is not in 05-proxmox."""
     found = []
@@ -331,8 +342,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--check", action="store_true", help="write nothing")
     parser.add_argument("--yes", action="store_true", help="no questions, keep the current values")
+    parser.add_argument("--force", action="store_true", help="with --yes: continue on an existing setup")
     args = parser.parse_args()
     say(__doc__.split("\n")[0] + "\n")
+    say("BETA: this script is optional. Use it only for a new homelab on a fresh clone.")
+    say("To set up by hand, see step 2 of docs/proxmox-tutorial.md.\n")
+    if not args.check and not new_setup():
+        say("This repo does not have the sample values anymore (deploy key or Proxmox nodes changed).")
+        say("It looks like an existing setup. This script can overwrite your settings.")
+        if args.yes and not args.force:
+            say("Stopped. Use --check to see the changes, or add --force to continue.")
+            return 1
+        if not args.yes and ask("Continue anyway? (y/N)", "N", args).lower() not in ("y", "yes"):
+            say("Stopped. Nothing changed.")
+            return 1
+        say()
 
     tools_ok = check_tools()
     v = collect(args)

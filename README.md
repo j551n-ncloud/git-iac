@@ -116,7 +116,8 @@ This is the short version. The [tutorial](docs/proxmox-tutorial.md) has the full
    cd git-iac
    ```
 
-2. Set your network, nodes and deploy key. The script asks for each value and shows a diff before it writes:
+2. Set your network, nodes and deploy key. Change the files in step 2 of the [tutorial](docs/proxmox-tutorial.md).
+   For a new homelab, the optional script `infra/bin/onboard` (beta) can do this for you:
 
    ```bash
    infra/bin/onboard
