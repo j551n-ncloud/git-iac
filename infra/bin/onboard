@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""First setup of git-iac on your workstation (tutorial steps 0 and 2).
+
+  bin/onboard            check the tools, ask for your values, show the changes, write them after a yes
+  bin/onboard --check    the same, but write nothing
+  bin/onboard --yes      no questions: keep the current values, write the vault password files
+
+It changes only the example values in the files below, and only the keys it
+names. It shows a diff first. It creates .vault_pass.txt in infra/ and deploy/
+only if the file is missing. It does not connect to Proxmox or to any host.
+Undo the file changes with git: git checkout -- <file>.
+
+Standard library only, Python 3.9 or later.
+"""
+import argparse
+import difflib
+import ipaddress
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+INFRA = Path(__file__).resolve().parent.parent
+REPO = INFRA.parent
+DEPLOY = REPO / "deploy"
+ALL = INFRA / "inventory/group_vars/all.yml"
+NODES = INFRA / "inventory/05-proxmox"
+RUNNER = INFRA / "inventory/group_vars/ci_runner/vars.yml"
+DEPLOY_KEY_DEFAULT = DEPLOY / "roles/host_bootstrap/defaults/main.yml"
+PLACEHOLDER_KEY = "EXAMPLEKEY"
+
+TOOLS = {
+    "git": "install git",
+    "ssh": "install openssh",
+    "ansible-playbook": "pip install ansible-core",
+    "ansible-inventory": "pip install ansible-core",
+    "ansible-vault": "pip install ansible-core",
+    "ansible-galaxy": "pip install ansible-core",
+}
+
+
+def say(msg=""):
+    print(msg, flush=True)
+
+
+def ask(question, default, args, check=None):
+    """Ask until the answer passes check. --yes takes the default."""
+    while True:
+        if args.yes:
+            answer = default
+        else:
+            try:
+                answer = input(f"{question} [{default}]: ").strip() or default
+            except EOFError:
+                answer = default
+        error = check(answer) if check else None
+        if not error:
+            return answer
+        if args.yes:
+            sys.exit(f"onboard: {question}: {error}")
+        say(f"  {error}")
+
+
+# --- step 1: tools -----------------------------------------------------------
+
+def check_tools():
+    say("1. Tools")
+    ok = True
+    if sys.version_info < (3, 9):
+        say(f"  FAIL  python {sys.version.split()[0]}, 3.9 or later is necessary")
+        ok = False
+    else:
+        say(f"  ok    python {sys.version.split()[0]}")
+    for tool, fix in TOOLS.items():
+        if shutil.which(tool):
+            say(f"  ok    {tool}")
+        else:
+            say(f"  FAIL  {tool} is missing: {fix}")
+            ok = False
+    if shutil.which("ansible-galaxy"):
+        out = subprocess.run(["ansible-galaxy", "collection", "list", "ansible.posix"],
+                             capture_output=True, text=True).stdout
+        if "ansible.posix" in out:
+            say("  ok    collection ansible.posix")
+        else:
+            say("  FAIL  collection ansible.posix is missing: "
+                "ansible-galaxy collection install -r infra/requirements.yml")
+            ok = False
+    say()
+    return ok
+
+
+# --- step 2: values ------------------------------------------------------------
+
+def current(text, key):
+    m = re.search(rf"^{key}:\s*(\"[^\"]*\"|'[^']*'|[^#\n]*?)\s*(#.*)?$", text, re.M)
+    if not m:
+        sys.exit(f"onboard: {key} not found, the file layout changed")
+    return m.group(1).strip("\"'")
+
+
+def set_value(text, key, value):
+    """Replace the value of one top-level key. Keeps quotes and the comment."""
+    pattern = re.compile(rf"^({key}:\s*)(\"[^\"]*\"|'[^']*'|[^#\n]*?)(\s*#.*)?$", re.M)
+    m = pattern.search(text)
+    if not m:
+        sys.exit(f"onboard: {key} not found, the file layout changed")
+    old = m.group(2)
+    quote = old[0] if old[:1] in "\"'" else ""
+    new = f"{m.group(1)}{quote}{value}{quote}{m.group(3) or ''}"
+    return text[:m.start()] + new + text[m.end():]
+
+
+def check_ip(value):
+    try:
+        ipaddress.IPv4Address(value)
+    except ValueError:
+        return "enter an IPv4 address, for example 192.168.1.1"
+
+
+def check_int(low, high):
+    def check(value):
+        if not value.isdigit() or not low <= int(value) <= high:
+            return f"enter a number from {low} to {high}"
+    return check
+
+
+def check_name(value):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", value):
+        return "use letters, digits and '-'"
+
+
+def check_url(value):
+    if not re.fullmatch(r"https?://[^\s/]+(/[^\s]*)?", value) or value.endswith("/"):
+        return "enter a URL without a trailing slash, for example https://gitlab.com"
+
+
+def read_nodes(text):
+    return re.findall(r"^([A-Za-z0-9-]+)\s+ansible_host=(\S+)", text.split("[proxmox_nodes]", 1)[1], re.M)
+
+
+def write_nodes(text, nodes):
+    head, _ = text.split("[proxmox_nodes]", 1)
+    width = max(15, max(len(n) + 1 for n, _ in nodes))
+    lines = "".join(f"{n:<{width}}ansible_host={ip}\n" for n, ip in nodes)
+    return f"{head}[proxmox_nodes]\n{lines}"
+
+
+def write_templates(text, names):
+    """vm_templates needs one entry per node: rename the keys, keep the ids."""
+    m = re.search(r"^vm_templates:\n((?:  \S+: \d+\n)+)", text, re.M)
+    if not m:
+        sys.exit("onboard: vm_templates not found, the file layout changed")
+    ids = [int(i) for i in re.findall(r": (\d+)", m.group(1))]
+    block = "".join(f"  {n}: {ids[i] if i < len(ids) else ids[-1] + i - len(ids) + 1}\n"
+                    for i, n in enumerate(names))
+    return text[:m.start(1)] + block + text[m.end(1):]
+
+
+def find_public_key():
+    for name in ("infra_deploy.pub", "id_ed25519.pub", "id_rsa.pub"):
+        p = Path.home() / ".ssh" / name
+        if p.exists():
+            return str(p)
+    return str(Path.home() / ".ssh/infra_deploy.pub")
+
+
+def check_key_file(value):
+    p = Path(os.path.expanduser(value))
+    if not p.is_file():
+        return f"{p} does not exist. Make a key: ssh-keygen -t ed25519 -f ~/.ssh/infra_deploy -C deploy"
+    key = p.read_text().strip()
+    if not re.fullmatch(r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-\S+) \S+( .*)?", key) or "\n" in key:
+        return f"{p} is not one public key line"
+    if PLACEHOLDER_KEY in key:
+        return "this is the example key"
+
+
+def collect(args):
+    say("2. Your values. Press Enter to keep the value in brackets.")
+    all_text = ALL.read_text()
+    nodes = read_nodes(NODES.read_text())
+    v = {}
+
+    key_now = current(all_text, "deploy_public_key")
+    default = find_public_key() if PLACEHOLDER_KEY in key_now and not args.yes else "keep"
+    answer = ask("Public key file of the deploy user", default, args,
+                 lambda a: None if a == "keep" else check_key_file(a))
+    if answer != "keep":
+        v["deploy_public_key"] = Path(os.path.expanduser(answer)).read_text().strip()
+    elif PLACEHOLDER_KEY in key_now and args.yes:
+        say("  The deploy key is still the example. Run bin/onboard without --yes to set it.")
+
+    v["lxc_gateway"] = ask("Gateway", current(all_text, "lxc_gateway"), args, check_ip)
+    v["lxc_prefix"] = ask("Prefix length", current(all_text, "lxc_prefix"), args, check_int(8, 30))
+    net = ipaddress.IPv4Network(f"{v['lxc_gateway']}/{v['lxc_prefix']}", strict=False)
+    v["lxc_nameserver"] = ask("DNS server", current(all_text, "lxc_nameserver"), args, check_ip)
+    v["lxc_bridge"] = ask("Proxmox bridge", current(all_text, "lxc_bridge"), args, check_name)
+    v["lxc_storage"] = ask("Storage for LXCs (must support snapshots)", current(all_text, "lxc_storage"), args, check_name)
+    v["vm_storage"] = ask("Storage for VMs", current(all_text, "vm_storage"), args, check_name)
+    v["lxc_template"] = ask("LXC template (pveam list local)", current(all_text, "lxc_template"), args,
+                            lambda a: None if re.fullmatch(r"\S+:vztmpl/\S+", a) else "format: <storage>:vztmpl/<file>")
+
+    pool_prefix = ".".join(v["lxc_gateway"].split(".")[:3]) + "."
+    first = ask("First host number of the static pool", current(all_text, "lxc_ip_pool_first"), args, check_int(2, 254))
+    last = ask("Last host number of the static pool", current(all_text, "lxc_ip_pool_last"), args,
+               lambda a: check_int(2, 254)(a) or (None if int(a) >= int(first) else "must not be lower than the first number"))
+    if net.prefixlen != 24:
+        say(f"  Note: the pool uses {pool_prefix}{first} to {pool_prefix}{last}. Check that this is in {net}.")
+    v["lxc_ip_pool_prefix"], v["lxc_ip_pool_first"], v["lxc_ip_pool_last"] = pool_prefix, first, last
+
+    now = ",".join(f"{n}={ip}" for n, ip in nodes)
+
+    def check_nodes(a):
+        pairs = [p.split("=", 1) for p in a.split(",") if p]
+        if not pairs or any(len(p) != 2 or check_name(p[0]) or check_ip(p[1]) for p in pairs):
+            return "format: name=address,name=address (names exactly as in the Proxmox UI)"
+        if len({p[0] for p in pairs}) != len(pairs):
+            return "each node name only one time"
+    answer = ask("Proxmox nodes (name=address,...)", now, args, check_nodes)
+    v["nodes"] = [tuple(p.split("=", 1)) for p in answer.split(",") if p]
+
+    v["gitlab_runner_url"] = ask("GitLab URL for the runner", current(RUNNER.read_text(), "gitlab_runner_url"), args, check_url)
+    say()
+    return v
+
+
+def plan(v):
+    """New content per file. Only files that change."""
+    changes = {}
+    text = ALL.read_text()
+    new = text
+    for key in ("lxc_gateway", "lxc_prefix", "lxc_nameserver", "lxc_bridge", "lxc_storage", "vm_storage",
+                "lxc_template", "lxc_ip_pool_prefix", "lxc_ip_pool_first", "lxc_ip_pool_last", "deploy_public_key"):
+        if key in v:
+            new = set_value(new, key, v[key])
+    new = write_templates(new, [n for n, _ in v["nodes"]])
+    if new != text:
+        changes[ALL] = new
+    text = NODES.read_text()
+    if read_nodes(text) != v["nodes"]:
+        changes[NODES] = write_nodes(text, v["nodes"])
+    text = RUNNER.read_text()
+    new = set_value(text, "gitlab_runner_url", v["gitlab_runner_url"])
+    if new != text:
+        changes[RUNNER] = new
+    if "deploy_public_key" in v and DEPLOY_KEY_DEFAULT.exists():
+        text = DEPLOY_KEY_DEFAULT.read_text()
+        new = set_value(text, "deploy_public_key", v["deploy_public_key"])
+        if new != text:
+            changes[DEPLOY_KEY_DEFAULT] = new
+    return changes
+
+
+def guests_on_unknown_nodes(names):
+    """Host lines that name a node which is not in 05-proxmox."""
+    found = []
+    for f in sorted((INFRA / "inventory").glob("0[1-4]-*")):
+        for line in f.read_text().splitlines():
+            m = re.match(r"^([^#\s]\S*)\s.*proxmox_node=(\S+)", line)
+            if m and m.group(2) not in names:
+                found.append(f"{f.name}: {m.group(1)} uses {m.group(2)}")
+    return found
+
+
+# --- step 3 and 4: write, vault password -----------------------------------------
+
+def show_and_write(changes, args):
+    say("3. Changes")
+    if not changes:
+        say("  No changes.\n")
+        return False
+    for path, new in changes.items():
+        rel = str(path.relative_to(REPO))
+        diff = difflib.unified_diff(path.read_text().splitlines(True), new.splitlines(True), rel, rel)
+        sys.stdout.writelines(diff)
+    say()
+    if args.check:
+        say("  --check: nothing written.\n")
+        return False
+    if not args.yes and ask("Write these changes? (y/N)", "N", args).lower() not in ("y", "yes"):
+        say("  Nothing written.\n")
+        return False
+    for path, new in changes.items():
+        path.write_text(new)
+        say(f"  written: {path.relative_to(REPO)}")
+    say(f"  Undo: git checkout -- {' '.join(str(p.relative_to(REPO)) for p in changes)}\n")
+    return True
+
+
+def vault_passwords(args):
+    say("4. Vault password")
+    files = [INFRA / ".vault_pass.txt", DEPLOY / ".vault_pass.txt"]
+    existing = [f for f in files if f.exists()]
+    missing = [f for f in files if not f.exists()]
+    if not missing:
+        say("  ok    both .vault_pass.txt files exist\n")
+        return
+    if args.check:
+        say(f"  --check: would create {', '.join(str(f.relative_to(REPO)) for f in missing)}\n")
+        return
+    password = existing[0].read_text() if existing else secrets.token_urlsafe(32) + "\n"
+    for f in missing:
+        fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(password)
+        say(f"  created: {f.relative_to(REPO)} (mode 0600, git ignores it)")
+    if not existing:
+        say("  WARNING: Save this password in your password manager now.")
+        say("  Without it, nobody can read the vault files.")
+    say()
+
+
+def validate():
+    say("5. Check")
+    if not shutil.which("ansible-inventory"):
+        say("  skipped: ansible-inventory is missing\n")
+        return True
+    r = subprocess.run(["ansible-inventory", "--graph"], cwd=INFRA, capture_output=True, text=True)
+    if r.returncode:
+        say("  FAIL  ansible-inventory --graph:\n" + r.stderr)
+        return False
+    say("  ok    ansible-inventory --graph\n")
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--check", action="store_true", help="write nothing")
+    parser.add_argument("--yes", action="store_true", help="no questions, keep the current values")
+    args = parser.parse_args()
+    say(__doc__.split("\n")[0] + "\n")
+
+    tools_ok = check_tools()
+    v = collect(args)
+    show_and_write(plan(v), args)
+    for problem in guests_on_unknown_nodes({n for n, _ in v["nodes"]}):
+        say(f"  Note: {problem}. Change proxmox_node on that line, or comment the line out.")
+    vault_passwords(args)
+    check_ok = validate()
+
+    say("Next steps (docs/proxmox-tutorial.md):")
+    say("  1. Make the API token on one node, as root:")
+    say("     ssh root@<node> 'bash -s' < scripts/proxmox-api-token.sh > .proxmox.json")
+    say("  2. Find a free vmid, address and node:   bin/kickstart --free")
+    say("  3. Check a new host before you make it:  bin/kickstart <host> --doctor")
+    return 0 if tools_ok and check_ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

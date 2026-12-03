@@ -116,7 +116,12 @@ This is the short version. The [tutorial](docs/proxmox-tutorial.md) has the full
    cd git-iac
    ```
 
-2. Change the addresses, names and keys to your values.
+2. Set your network, nodes and deploy key. The script asks for each value and shows a diff before it writes:
+
+   ```bash
+   infra/bin/onboard
+   ```
+
 3. Do the steps in this example:
 
 ```bash
