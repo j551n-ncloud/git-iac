@@ -13,3 +13,4 @@ The [design decisions](../wiki/design-decisions.md) page gives the short overvie
 | [0006](0006-own-update-checker.md) | Pinned images and an own update checker, not Renovate |
 | [0007](0007-submodule-sha-is-the-image-tag.md) | The submodule SHA is the image tag |
 | [0008](0008-gitlab-is-the-source-of-truth.md) | GitLab is the source of truth, GitHub is a mirror |
+| [0009](0009-adopt-step-by-step.md) | Adopt the repo step by step, as a rolling migration |
