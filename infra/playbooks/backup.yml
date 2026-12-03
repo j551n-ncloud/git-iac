@@ -1,0 +1,21 @@
+---
+# Nightly restic file backup of /DATA to S3 on [backup_hosts]
+# (roles/restic_backup). Set restic_backup_endpoint, _region and _bucket and
+# create group_vars/backup_hosts/vault_restic.yml first. Stack-specific DB
+# dumps are backup-pre.sh hooks that the deploy repo ships into
+# /opt/stacks/<stack>/. Data outside /DATA is NOT covered.
+#
+#   ansible-playbook playbooks/backup.yml --vault-password-file .vault_pass.txt --limit HOST --check --diff
+#   ansible-playbook playbooks/backup.yml --vault-password-file .vault_pass.txt --limit HOST
+#   then on the host: systemctl start restic-backup; journalctl -u restic-backup
+#
+# Restore: on the host, as root, `set -a; . /etc/restic/env; set +a`, then
+#   restic -o s3.bucket-lookup=path snapshots
+#   restic -o s3.bucket-lookup=path restore latest --target /tmp/restore --include /DATA/<stack>
+
+- name: restic backup of /DATA
+  hosts: backup_hosts
+  become: true
+  gather_facts: false
+  roles:
+    - restic_backup

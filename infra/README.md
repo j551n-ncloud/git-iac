@@ -66,6 +66,7 @@ flowchart TD
 | `playbooks/luks.yml` | LUKS2 data disks unlocked at boot by Clevis against Tang (`roles/luks_clevis`), on `[vms]` with `luks_devices` in host_vars. Formats only a completely blank device and only with `luks_format: true`; those tasks carry the tag `luks_format`, so `--skip-tags luks_format` never formats |
 | `playbooks/bootstrap.yml` | one-time host setup: deploy user, key, `/opt/stacks`, sudo |
 | `playbooks/base.yml` | base packages, apt holds, unattended security updates, Tailscale settings, Docker CE on `[docker_hosts]` |
+| `playbooks/backup.yml` | nightly restic backup of `/DATA` to S3 on `[backup_hosts]` (`roles/restic_backup`): systemd timer, SQLite copies, `backup-pre.sh` and `backup-exclude` from the deploy repo, retention, monthly check, optional GitLab issue on failure. Covers only `/DATA`. The sample stacks that keep data elsewhere (Ghost, Vaultwarden) are not covered until you move their data. The GitLab hook needs its host in `[backup_hosts]` |
 | `playbooks/runner.yml` | **default CI path**: `gitlab-runner` from GitLab's apt repo on `[ci_runner]`, docker executor, registered with a `glrt-` token from vault |
 | `playbooks/registry.yml` | **optional**: [zot](https://zotregistry.dev) on `[services_registry]` (`roles/zot`): Docker, a templated `config.json`, htpasswd users from vault, a systemd unit around a pinned image. A push registry and/or on-demand pull-through cache for docker.io and ghcr.io. Not needed with GitLab's built-in registry (the build default) |
 | `playbooks/proxmox.yml` | the Proxmox nodes themselves (`proxmox_nodes`, as root): kernel modules and sysctls for k3s LXCs |
@@ -198,6 +199,10 @@ Tang binding, reboot with automatic unlock, reboot with Tang down (boots,
 stays locked, unlocks by itself when Tang returns), recovery after the
 timeout, the passphrase slot, idempotent re-runs, and the guard refusing
 a non-blank disk.
+
+**Run nightly in the private original since 2026-12-01, then ported here:**
+`backup.yml` on 7 hosts, plus one restore test (Vaultwarden). The weekly prune
+has not run yet, and the ported copy has not been run against real storage.
 
 **Also tested:** LXC creation, snapshots, `patch.yml`, `dist_upgrade.yml`,
 `gitlab_runner`, `k3s.yml`, the Helm values, `roles/zot` and

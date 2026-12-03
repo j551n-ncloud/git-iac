@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+# {{ ansible_managed }} (infra roles/restic_backup)
+#
+# Reports restic-backup.service to GitLab ({{ restic_backup_gitlab_project }}):
+#   fail  (OnFailure=)       open the issue "Backup failed: <host>" with the
+#                            log tail, or comment on it if it is already open
+#   ok    (ExecStartPost=)   comment on and close that issue, if one is open
+# One open issue per host, found by its exact title: the token has the Guest
+# role, which cannot set labels. Without /etc/restic/notify.env (no token) it
+# does nothing. Never fails the backup itself.
+import json, subprocess, sys, urllib.parse, urllib.request
+
+HOST = {{ inventory_hostname | to_json }}
+TITLE = f"Backup failed: {HOST}"
+
+try:
+    env = dict(l.strip().split("=", 1) for l in open("/etc/restic/notify.env") if "=" in l)
+except OSError:
+    sys.exit(0)
+API = f"{env['GITLAB_URL'].rstrip('/')}/api/v4/projects/{urllib.parse.quote(env['GITLAB_PROJECT'], safe='')}"
+HDR = {"PRIVATE-TOKEN": env["GITLAB_TOKEN"], "Content-Type": "application/json"}
+
+def call(method, path, data=None):
+    req = urllib.request.Request(API + path, method=method, headers=HDR,
+                                 data=json.dumps(data).encode() if data is not None else None)
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read() or b"null")
+
+def last_status():
+    try:
+        s = json.load(open("/var/lib/restic-backup/status.json"))
+        return f"snapshot {(s.get('snapshot') or {}).get('id', '-')}, rc {s.get('rc')}"
+    except (OSError, ValueError):
+        return "no status file"
+
+mode = sys.argv[1] if len(sys.argv) > 1 else "fail"
+try:
+    open_issues = call("GET", "/issues?state=opened&in=title&per_page=100&search=" + urllib.parse.quote(TITLE))
+    issue = next((i for i in open_issues if i["title"] == TITLE), None)
+    if mode == "fail":
+        log = subprocess.run(["journalctl", "-u", "restic-backup", "-n", "40", "--no-pager", "-o", "cat"],
+                             capture_output=True, text=True).stdout
+        text = (f"The nightly restic backup on **{HOST}** failed ({last_status()}).\n\n"
+                f"On the host: `journalctl -u restic-backup -n 100`, rerun with `systemctl start restic-backup`.\n\n"
+                f"```\n{log[-6000:]}\n```")
+        if issue:
+            call("POST", f"/issues/{issue['iid']}/notes", {"body": "Failed again.\n\n" + text})
+        else:
+            call("POST", "/issues", {"title": TITLE, "description": text})
+    elif issue:
+        call("POST", f"/issues/{issue['iid']}/notes", {"body": f"Backup ok again ({last_status()})."})
+        try:
+            call("PUT", f"/issues/{issue['iid']}", {"state_event": "close"})
+        except Exception as e:
+            print(f"restic-backup-notify: could not close #{issue['iid']}: {e}")
+except Exception as e:
+    print(f"restic-backup-notify: GitLab not reachable or refused ({e}); see the journal instead")
+sys.exit(0)

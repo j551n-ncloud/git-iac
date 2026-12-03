@@ -1,0 +1,8 @@
+# {{ ansible_managed }} (infra roles/restic_backup)
+# Started by restic-backup.service's OnFailure=: report it to GitLab.
+[Unit]
+Description=Report a failed restic backup to GitLab
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/restic-backup-notify fail

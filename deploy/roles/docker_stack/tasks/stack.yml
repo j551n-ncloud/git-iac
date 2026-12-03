@@ -62,6 +62,20 @@
       loop: "{{ stack.extra_files | default([]) }}"
       register: extra_files_copy
 
+    # Optional backup files for the infra repo's nightly restic-backup of
+    # /DATA (roles/restic_backup): compose/<stack>/backup-pre.sh runs as
+    # root first (consistent DB dumps), compose/<stack>/backup-exclude
+    # adds restic exclude patterns (live DB dirs, a re-downloadable
+    # library). Shipped whenever the file exists, no stacks entry needed.
+    # Not extra files on purpose: a change must not recreate the stack.
+    - name: "{{ stack.name }} | Copy the backup files"
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../{{ stack.compose_src }}/{{ item }}"
+        dest: "{{ stack_path }}/{{ item }}"
+        mode: "{{ '0750' if item.endswith('.sh') else '0640' }}"
+      loop: [backup-pre.sh, backup-exclude]
+      when: (playbook_dir ~ '/../' ~ stack.compose_src ~ '/' ~ item) is file
+
     - name: "{{ stack.name }} | Render .env from vault-sourced secrets"
       ansible.builtin.template:
         src: "{{ playbook_dir }}/../{{ stack.compose_src }}/env.j2"

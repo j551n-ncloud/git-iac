@@ -1,0 +1,79 @@
+#!/bin/bash
+# {{ ansible_managed }} (infra roles/restic_backup)
+#
+# Nightly file backup of {{ restic_backup_paths | join(' ') }} to {{ restic_backup_repository }}.
+# Run by restic-backup.service; by hand: systemctl start restic-backup,
+# or this script directly (FORCE_PRUNE=1 / FORCE_CHECK=1 for the weekly
+# and monthly steps). Exits non-zero if any step failed.
+#
+# Stacks (the deploy repo) can ship two files next to their compose file:
+#   /opt/stacks/<stack>/backup-pre.sh   run as root first (DB dumps into /DATA)
+#   /opt/stacks/<stack>/backup-exclude  restic exclude patterns (live DB dirs, caches)
+set -uo pipefail
+
+set -a; . /etc/restic/env; set +a
+R=(restic -o s3.bucket-lookup=path)
+rc=0
+started=$(date +%s)
+log() { echo "restic-backup: $*"; }
+
+# Result of the last run (no secrets in it); restic-backup-notify reads it.
+write_status() {
+  local snap
+  snap=$("${R[@]}" snapshots --latest 1 --host {{ inventory_hostname | lower }} --json 2>/dev/null \
+    | python3 -c 'import sys,json; s=json.load(sys.stdin); print(json.dumps(s[0]) if s else "null")' 2>/dev/null || echo null)
+  mkdir -p /var/lib/restic-backup
+  python3 - "$1" "$started" "$(date +%s)" "$snap" > /var/lib/restic-backup/status.json.tmp <<'PY'
+import sys, json
+rc, start, end, snap = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), json.loads(sys.argv[4] or "null")
+print(json.dumps({"rc": rc, "started": start, "finished": end,
+                  "snapshot": snap and {"id": snap.get("short_id"), "time": snap.get("time")}}))
+PY
+  mv -f /var/lib/restic-backup/status.json.tmp /var/lib/restic-backup/status.json
+  chmod 0644 /var/lib/restic-backup/status.json
+}
+
+excl=(/etc/restic/excludes)
+for e in {{ restic_backup_stack_dir }}/*/backup-exclude; do [ -f "$e" ] && excl+=("$e"); done
+
+# 1. Stack hooks (DB dumps into /DATA). A failure is reported, the backup still runs.
+for h in {{ restic_backup_stack_dir }}/*/backup-pre.sh; do
+  [ -f "$h" ] || continue
+  log "hook $h"
+  if ! timeout {{ restic_backup_hook_timeout }} bash "$h"; then
+    log "hook FAILED: $h"; rc=1
+  fi
+done
+
+# 2. Consistent copies of every SQLite database into {{ restic_backup_sqlite_dir }}.
+/usr/local/sbin/restic-sqlite-dump "${excl[@]}" || rc=1
+
+# 3. Repo: create on first run, clear locks a crashed run left behind.
+if ! "${R[@]}" cat config >/dev/null 2>&1; then
+  log "no repo yet, init"
+  "${R[@]}" init || { log "init FAILED"; write_status 2; exit 2; }
+fi
+"${R[@]}" unlock
+
+# 4. Backup. Exit 3 means a snapshot was made but some files were unreadable.
+xargs_excl=(); for e in "${excl[@]}"; do xargs_excl+=(--exclude-file "$e"); done
+"${R[@]}" backup {{ restic_backup_paths | join(' ') }} "${xargs_excl[@]}" --exclude-caches \
+  --host {{ inventory_hostname | lower }} --tag scheduled
+b=$?
+[ $b -eq 0 ] || { log "backup exit $b"; rc=1; }
+
+# 5. Retention, Sundays.
+if [ "$(date +%u)" = 7 ] || [ "${FORCE_PRUNE:-0}" = 1 ]; then
+  "${R[@]}" forget --prune --host {{ inventory_hostname | lower }} \
+    --keep-daily {{ restic_backup_keep_daily }} --keep-weekly {{ restic_backup_keep_weekly }} --keep-monthly {{ restic_backup_keep_monthly }} \
+    || { log "forget/prune FAILED"; rc=1; }
+fi
+
+# 6. Read back part of the data on the 1st, to catch silent corruption.
+if [ "$(date +%d)" = 01 ] || [ "${FORCE_CHECK:-0}" = 1 ]; then
+  "${R[@]}" check --read-data-subset={{ restic_backup_check_subset }} || { log "check FAILED"; rc=1; }
+fi
+
+write_status $rc
+log "done, rc=$rc"
+exit $rc

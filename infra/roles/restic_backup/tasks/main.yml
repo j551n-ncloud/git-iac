@@ -1,0 +1,120 @@
+---
+# restic, its credentials, the backup script and a nightly timer.
+# Does not run a backup itself: `systemctl start restic-backup` for a
+# first one, or wait for the timer.
+
+- name: Hosts with restic_backup_enabled false get no backup
+  when: not restic_backup_enabled | bool
+  block:
+    - name: Timer off where backups are disabled
+      ansible.builtin.systemd_service:
+        name: restic-backup.timer
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Report the skip
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: restic_backup_enabled is false, no file backup here."
+
+    - name: Stop here for this host
+      ansible.builtin.meta: end_host
+
+- name: The placeholder endpoint has been replaced
+  ansible.builtin.assert:
+    that: "'s3.example.com' not in restic_backup_endpoint"
+    fail_msg: Set restic_backup_endpoint, _region and _bucket to your own S3 storage first.
+
+- name: restic is installed
+  ansible.builtin.apt:
+    name: restic
+    state: present
+
+- name: /etc/restic exists
+  ansible.builtin.file:
+    path: /etc/restic
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: S3 credentials and repository
+  ansible.builtin.copy:
+    dest: /etc/restic/env
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      AWS_ACCESS_KEY_ID={{ restic_backup_s3_access_key }}
+      AWS_SECRET_ACCESS_KEY={{ restic_backup_s3_secret_key }}
+      AWS_DEFAULT_REGION={{ restic_backup_region }}
+      RESTIC_REPOSITORY={{ restic_backup_repository }}
+      RESTIC_PASSWORD_FILE=/etc/restic/password
+      RESTIC_CACHE_DIR=/var/cache/restic
+  no_log: true
+
+- name: Repository password
+  ansible.builtin.copy:
+    dest: /etc/restic/password
+    owner: root
+    group: root
+    mode: "0600"
+    content: "{{ restic_backup_password }}\n"
+  no_log: true
+
+- name: Excludes
+  ansible.builtin.copy:
+    dest: /etc/restic/excludes
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by infra roles/restic_backup (restic_backup_excludes)
+      {% for e in restic_backup_excludes %}
+      {{ e }}
+      {% endfor %}
+
+- name: Backup script and SQLite dumper
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0750"
+  loop:
+    - {src: restic-backup.sh.j2, dest: /usr/local/sbin/restic-backup}
+    - {src: restic-sqlite-dump.py.j2, dest: /usr/local/sbin/restic-sqlite-dump}
+    - {src: restic-backup-notify.py.j2, dest: /usr/local/sbin/restic-backup-notify}
+
+- name: GitLab token for failure issues
+  ansible.builtin.copy:
+    dest: /etc/restic/notify.env
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      GITLAB_URL={{ restic_backup_gitlab_url }}
+      GITLAB_PROJECT={{ restic_backup_gitlab_project }}
+      GITLAB_TOKEN={{ restic_backup_gitlab_token }}
+  no_log: true
+  when: restic_backup_gitlab_token | length > 0
+
+- name: systemd service and timer
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: /etc/systemd/system/{{ item }}
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - restic-backup.service
+    - restic-backup-failed.service
+    - restic-backup.timer
+  register: restic_units
+
+- name: Timer enabled and started
+  ansible.builtin.systemd_service:
+    name: restic-backup.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ restic_units is changed }}"
