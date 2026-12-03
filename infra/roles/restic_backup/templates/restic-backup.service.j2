@@ -1,0 +1,15 @@
+# {{ ansible_managed }} (infra roles/restic_backup)
+[Unit]
+Description=restic backup of {{ restic_backup_paths | join(' ') }} to S3
+Wants=network-online.target
+After=network-online.target docker.service
+OnFailure=restic-backup-failed.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/restic-backup
+# Closes this host's open "Backup failed" issue, if any. '-': never fails the run.
+ExecStartPost=-/usr/local/sbin/restic-backup-notify ok
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=6h

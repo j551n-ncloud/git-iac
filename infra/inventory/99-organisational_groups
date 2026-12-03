@@ -23,6 +23,10 @@ services_apps
 services_registry
 ci_runner
 
+# Nightly restic backup of /DATA (playbooks/backup.yml).
+[backup_hosts:children]
+services_apps
+
 # Proxmox VMs, not LXCs. provision and kickstart create them with
 # roles/proxmox_vm; snapshot_report and doctor only know LXCs and skip these.
 [vms:children]

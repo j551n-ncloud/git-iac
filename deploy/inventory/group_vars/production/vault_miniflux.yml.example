@@ -1,0 +1,5 @@
+# Copy to vault_miniflux.yml and encrypt each value with
+#   ansible-vault encrypt_string --vault-password-file .vault_pass.txt --name <key>
+# Use only letters and digits in the database password: it is part of a URL.
+vault_miniflux_db_password: "CHANGE-ME"
+vault_miniflux_admin_password: "CHANGE-ME"

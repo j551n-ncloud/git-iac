@@ -1,18 +1,14 @@
 # deploy-ci-image
 
-CI image for the deploy repo's pipeline, ansible-core, git,
-openssh-client, and the collections, all baked in.
+This is the CI image for the deploy pipeline. It contains ansible-core, git, openssh-client and the collections.
 
-Used to install this fresh in every job, but that kept hanging on the
-runner (apt-get stuck on `git`, then later on `openssh-client`, no
-changes on our end). Pulling one pre-built image instead is just more
-reliable.
+Before, each job installed these tools. The installation often stopped on the runner, first at `git` and later at `openssh-client`.
+One ready image is more reliable.
 
-Published to `ghcr.io/you/deploy-ci-image` by the Actions workflow
-here. In the private original this lives as its own repo, embedded in
-the deploy repo as a git submodule; in this sanitized copy it's folded
-in as a plain directory instead.
+The Actions workflow publishes the image to `ghcr.io/you/deploy-ci-image`.
+In the private original, this is a separate repo and a git submodule of deploy. Here, it is a normal directory.
 
-## Bumping a pin
+## Change a version
 
-Edit the Dockerfile, push. It rebuilds `:latest` automatically.
+1. Edit the `Dockerfile`.
+2. Push the change. The workflow builds `:latest` automatically.

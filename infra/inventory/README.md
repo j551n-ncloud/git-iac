@@ -1,44 +1,36 @@
-Inventory structure
-===================
+# Inventory structure
 
-Files are named `##-name` and read in order:
+Ansible reads the `##-name` files in order:
 
-* `01-` - `98-`: hosts, each listed exactly once, in its functional
-  group, with its address. Group names are hierarchical:
-  `<area>_<role>`, collected by `<area>:children`.
-* `99-organisational_groups`: only groups made of other groups
-  (`:children`). No hosts and no host settings in here.
+| File | Content |
+|---|---|
+| `01-` to `98-` | Hosts. Each host is in the list one time, in its functional group, with its address |
+| `99-organisational_groups` | Only groups that contain other groups (`:children`). No hosts and no host settings |
 
-All addresses and names here are examples (`192.168.1.x`, `pve1`,
-`app1`). Replace them with yours.
+Group names have levels: `<area>_<role>`. `<area>:children` collects them.
+All addresses and names are examples (`192.168.1.x`, `pve1`, `app1`). Replace them with your values.
 
-Where a setting goes:
+## Where to put a setting
 
-* Short facts of one host (`ansible_host`, `proxmox_node`,
-  `proxmox_vmid`) go on its line in `01-` - `98-`, so every host reads as
-  one line.
-* Anything a whole group shares goes in `group_vars/<group>.yml`
-  (`edge_vpn.yml`: tailscale settings and `patch_services`).
-* LXC sizes for `playbooks/provision.yml` work like classes: defaults in
-  `group_vars/all.yml` (`lxc_*`), per functional group in its group_vars
-  (`edge.yml`: 1 core, 512 MB), and only deviations on the host line
-  (`lxc_memory=6144 lxc_disk_gb=40`). `provision.yml --check` lists every
-  LXC that differs from the inventory.
-* `host_vars/<host>.yml` only where one host really differs (lists,
-  long notes). `host_vars/HOSTNAME.yml.example` shows the keys.
-* Secrets: per-value `!vault` files next to the group they belong to
-  (`group_vars/ci_runner/vault_gitlab_runner.yml`), one file per secret,
-  shipped here only as `.yml.example`. The real ones are gitignored.
+| Setting | Place |
+|---|---|
+| Short facts of one host (`ansible_host`, `proxmox_node`, `proxmox_vmid`) | The host line in `01-` to `98-` |
+| Settings of a group | `group_vars/<group>.yml`. Example: `edge_vpn.yml` has the Tailscale settings and `patch_services` |
+| Default LXC sizes (`lxc_*`) | `group_vars/all.yml` |
+| LXC sizes of a group | The `group_vars` of the group. Example: `edge.yml` has 1 core and 512 MB |
+| LXC sizes of one host that are different | The host line, for example `lxc_memory=6144 lxc_disk_gb=40` |
+| Lists and long notes of one host | `host_vars/<host>.yml`. `host_vars/HOSTNAME.yml.example` shows the keys |
+| Secrets | Files with one `!vault` value per key, next to their group |
 
-A host that is off or set aside stays in its group, commented out, with
-the reason and date. Ansible then never touches it, and uncommenting
-brings it back.
+`provision.yml --check` lists each LXC that is different from the inventory.
 
-Every group has to be used by a playbook, a role or a vars file;
-remove groups that stop having an effect.
+Use one file per secret, for example `group_vars/ci_runner/vault_gitlab_runner.yml`.
+This repo has only the `.yml.example` files. Git ignores the real files.
 
-`05-proxmox` lists the hypervisors (`proxmox_nodes`, root); playbooks that
-target guests exclude them (`all:!proxmox_nodes`).
+## Rules
 
-The deploy repo reads this inventory and adds its stack vars on top
-(`managed`, `production` and `staging` are the groups it relies on).
+- Keep a host that is off in its group. Comment it out, and add the reason and the date.
+- Ansible does not touch a host that is commented out. Remove the comment sign to bring it back.
+- Make sure that a playbook, a role or a vars file uses each group. Remove the other groups.
+- `05-proxmox` lists the hypervisors (`proxmox_nodes`, root). Playbooks for guests exclude them (`all:!proxmox_nodes`).
+- The deploy repo reads this inventory and adds its stack variables. It uses the groups `managed`, `production` and `staging`.

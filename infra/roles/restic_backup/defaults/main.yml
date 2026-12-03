@@ -1,0 +1,60 @@
+---
+# File backups of /DATA to S3 with restic. Every stack keeps its data
+# in /DATA/<stack>/ (the deploy repo), so one path per host covers all of
+# it. Whole-guest images stay with PBS; this is the offsite copy of the data.
+
+# false in host_vars for a host that must not be backed up this way;
+# the role then disables the timer there.
+restic_backup_enabled: true
+
+# One repo per host under the bucket: s3:<endpoint>/<bucket>/<host>.
+# Any S3 storage. The script uses path-style addressing (bucket in the path),
+# which not every provider supports: see R=(...) in restic-backup.sh.j2.
+# The endpoint is a placeholder, the role refuses to run until it is changed.
+restic_backup_endpoint: https://s3.example.com
+restic_backup_region: us-east-1
+restic_backup_bucket: backup
+restic_backup_repository: "s3:{{ restic_backup_endpoint }}/{{ restic_backup_bucket }}/{{ inventory_hostname | lower }}"
+
+# From group_vars/backup_hosts/vault_restic.yml.
+restic_backup_s3_access_key: "{{ vault_restic_s3_access_key }}"
+restic_backup_s3_secret_key: "{{ vault_restic_s3_secret_key }}"
+restic_backup_password: "{{ vault_restic_password }}"
+
+restic_backup_paths:
+  - /DATA
+# restic --exclude patterns for every host. Stack-specific ones (live DB
+# directories, a music library) come from the stacks themselves:
+# /opt/stacks/<stack>/backup-exclude, shipped by the deploy repo.
+# Directories with a CACHEDIR.TAG are always skipped (--exclude-caches).
+restic_backup_excludes:
+  - "**/.cache"
+  - "**/GPUCache"
+
+# the deploy repo's stack directories: every <stack>/backup-pre.sh runs as
+# root before the backup (DB dumps into /DATA; a failure is reported, the
+# backup still runs), every <stack>/backup-exclude adds excludes.
+restic_backup_stack_dir: /opt/stacks
+restic_backup_hook_timeout: 1800   # seconds per hook
+
+# Consistent copies of every SQLite database under restic_backup_paths,
+# made right before the backup (roles/restic_backup restic-sqlite-dump).
+restic_backup_sqlite_dir: /DATA/.sqlite-dumps
+
+# A failed run opens one GitLab issue per host ("Backup failed: <host>")
+# with the log tail; the next good run closes it. The token
+# is a project access token with the Guest role (issues only, no code).
+# Empty token: no reporting, the journal only.
+restic_backup_gitlab_url: https://gitlab.example.com
+restic_backup_gitlab_project: group/infra
+restic_backup_gitlab_token: "{{ vault_restic_gitlab_token | default('') }}"
+
+# Nightly; pick a time after your own VM backups and DB dumps.
+restic_backup_on_calendar: "*-*-* 03:30"
+restic_backup_randomized_delay: 30m
+
+# forget --prune on Sundays, check of a 10% data subset on the 1st.
+restic_backup_keep_daily: 7
+restic_backup_keep_weekly: 4
+restic_backup_keep_monthly: 6
+restic_backup_check_subset: "10%"

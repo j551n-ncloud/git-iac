@@ -1,0 +1,4 @@
+# restic excludes for the infra repo's backup of /DATA: the live Postgres
+# files; backup-pre.sh dumps the database consistently instead.
+/DATA/miniflux/postgres
+/DATA/miniflux/dump/*.tmp

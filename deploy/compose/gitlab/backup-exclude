@@ -1,0 +1,7 @@
+# restic excludes for the infra repo's backup of /DATA (see backup-pre.sh):
+# live copies that restic_gitlab_backup.tar already holds consistently, and logs.
+/DATA/gitlab/logs
+/DATA/gitlab/data/postgresql
+/DATA/gitlab/data/redis
+/DATA/gitlab/data/git-data
+/DATA/gitlab/data/gitaly

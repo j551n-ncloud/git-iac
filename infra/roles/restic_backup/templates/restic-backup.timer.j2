@@ -1,0 +1,11 @@
+# {{ ansible_managed }} (infra roles/restic_backup)
+[Unit]
+Description=Nightly restic backup to S3
+
+[Timer]
+OnCalendar={{ restic_backup_on_calendar }}
+RandomizedDelaySec={{ restic_backup_randomized_delay }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

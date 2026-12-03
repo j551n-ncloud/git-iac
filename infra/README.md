@@ -1,20 +1,19 @@
 # infra
 
-The hosts themselves: which Proxmox guests exist, how they are prepared,
-which packages they carry and how they get updated. What runs on them
-(docker stacks) lives in [`deploy/`](../deploy), which can read this
-repo's inventory.
+This repo defines the Proxmox guests and prepares them. It also updates them.
+The stacks that run on the guests are in [`deploy/`](../deploy), which can read this inventory.
 
-| | |
+| Repo | What it does |
 |---|---|
-| **infra** (this) | hosts: create the LXC, bootstrap, base packages and security updates, Debian upgrades, the CI runner, an optional zot registry, optional k3s nodes |
-| [**deploy**](../deploy) | stacks: compose projects on those hosts |
+| **infra** (this) | Hosts: creation, bootstrap, packages, security updates, backups and Debian upgrades. It also has the CI runner, and optionally zot and k3s |
+| [**deploy**](../deploy) | Stacks: the compose projects on the hosts |
 
-Step by step on your own Proxmox: [docs/proxmox-tutorial.md](../docs/proxmox-tutorial.md).
+- For the full procedure, see the [tutorial](../docs/proxmox-tutorial.md).
+- For file backups, see the [backup guide](../docs/wiki/backups.md).
 
-> **Sample inventory.** Every address (`192.168.1.x`), node (`pve1` to
-> `pve3`) and host name (`app1`, `runner1`, `k3s1`) here is an example.
-> See "What is verified" below for what has run where.
+> **Sample inventory.** All addresses (`192.168.1.x`), nodes (`pve1` to `pve3`) and
+> host names (`app1`, `runner1`, `k3s1`) are examples.
+> See [What is verified](#what-is-verified) for the tested parts.
 
 ```mermaid
 flowchart TD
@@ -55,17 +54,20 @@ flowchart TD
   px["proxmox.yml<br/>the hypervisors: modules, sysctl"] -.-> prov
 ```
 
+## Files
+
 | Path | What |
 |---|---|
 | `inventory/` | every Proxmox guest (`##-name` files, see `inventory/README.md`), groups, vmid/node and host settings (`host_vars/`) |
 | `bin/kickstart <host>` | **a new LXC or VM**: write its line into `inventory/0x-*`, then this creates it, bootstraps it and applies base (`playbooks/kickstart.yml`). It runs the doctor first and stops on a FAIL. `--check` previews, `--doctor` runs only the doctor, `bin/kickstart --free` suggests vmid, IP and node |
-| `playbooks/doctor.yml` | read-only pre-flight per LXC, PASS/WARN/FAIL: vmid and name, feature flags an API token can't set (with the `pct set` command for root), token rights, template, storage (snapshots, free space, over 85% full), bridge, free address (ping, ARP, inventory), groups against the deploy repo's stacks, node RAM. Only GET calls, safe in CI |
+| `playbooks/doctor.yml` | read-only pre-flight per LXC, PASS/WARN/FAIL: vmid and name, feature flags an API token cannot set (with the `pct set` command for root), token rights, template, storage (snapshots, free space, over 85% full), bridge, free address (ping, ARP, inventory), groups against the deploy repo's stacks, node RAM. Only GET calls, safe in CI |
 | `scripts/proxmox-api-token.sh` | run as root on one Proxmox node: a minimal role, user and API token, prints the `.proxmox.json` template |
-| `playbooks/provision.yml` | creates LXCs and VMs the inventory has and Proxmox doesn't; compares existing ones, never changes them. Hosts in `[vms]` go through `roles/proxmox_vm` |
+| `playbooks/provision.yml` | creates LXCs and VMs the inventory has and Proxmox does not; compares existing ones, never changes them. Hosts in `[vms]` go through `roles/proxmox_vm` |
 | `playbooks/tang.yml` | Tang server for Clevis disk unlock on `[tang_servers]` (`roles/tang`), prints the thumbprint to pin. Its keys in `/var/lib/tang` are what unlocks the disks: the host needs a backup job |
 | `playbooks/luks.yml` | LUKS2 data disks unlocked at boot by Clevis against Tang (`roles/luks_clevis`), on `[vms]` with `luks_devices` in host_vars. Formats only a completely blank device and only with `luks_format: true`; those tasks carry the tag `luks_format`, so `--skip-tags luks_format` never formats |
 | `playbooks/bootstrap.yml` | one-time host setup: deploy user, key, `/opt/stacks`, sudo |
 | `playbooks/base.yml` | base packages, apt holds, unattended security updates, Tailscale settings, Docker CE on `[docker_hosts]` |
+| `playbooks/backup.yml` | nightly restic backup of `/DATA` to S3 on `[backup_hosts]` (`roles/restic_backup`): systemd timer, SQLite copies, `backup-pre.sh` and `backup-exclude` from the deploy repo, retention, monthly check, optional GitLab issue on failure. Covers only `/DATA`. The sample stacks that keep data elsewhere (Ghost, Vaultwarden) are not covered until you move their data. The GitLab hook needs its host in `[backup_hosts]` |
 | `playbooks/runner.yml` | **default CI path**: `gitlab-runner` from GitLab's apt repo on `[ci_runner]`, docker executor, registered with a `glrt-` token from vault |
 | `playbooks/registry.yml` | **optional**: [zot](https://zotregistry.dev) on `[services_registry]` (`roles/zot`): Docker, a templated `config.json`, htpasswd users from vault, a systemd unit around a pinned image. A push registry and/or on-demand pull-through cache for docker.io and ghcr.io. Not needed with GitLab's built-in registry (the build default) |
 | `playbooks/proxmox.yml` | the Proxmox nodes themselves (`proxmox_nodes`, as root): kernel modules and sysctls for k3s LXCs |
@@ -79,6 +81,8 @@ flowchart TD
 | `scripts/list_lxc_ips.sh` | run on a node: prints inventory lines for LXCs you already have |
 | `.gitlab-ci.yml` | validates (inventory graph, syntax check of every playbook) and runs the weekly updates report |
 
+## Commands
+
 ```
 bin/kickstart --free                    # suggests vmid, IP, node for a new inventory line
 bin/kickstart <host> --doctor           # read-only pre-flight (bin/kickstart --doctor: every LXC)
@@ -87,31 +91,36 @@ ansible-playbook playbooks/base.yml --check --diff
 ansible-playbook playbooks/patch.yml -e @.proxmox.json --limit <host>
 ```
 
-`.proxmox.json` (gitignored) holds `proxmox_api_url`,
-`proxmox_api_token_id` and `proxmox_api_token_secret`. The script above
-prints it. Never commit it.
+`.proxmox.json` holds `proxmox_api_url`, `proxmox_api_token_id` and `proxmox_api_token_secret`.
+`scripts/proxmox-api-token.sh` prints this file. Git ignores it.
+
+WARNING: Do not commit `.proxmox.json`. It gives access to the Proxmox API.
 
 ## VMs and encrypted data disks
 
-A VM is a line in a group under `[vms]` (e.g. `[staging_vms]`), sizes as
-`vm_*` (defaults in `group_vars/all.yml`), lists in host_vars:
+A VM is one line in a group under `[vms]`, for example `[staging_vms]`.
+The sizes are `vm_*` variables with defaults in `group_vars/all.yml`. Lists go in `host_vars`:
 
 ```yaml
 vm_extra_disks:
   - { slot: scsi1, size_gb: 8, serial: data1 }   # in the guest: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1
 ```
 
-`bin/kickstart <host>` then clones the node's Debian 13 cloud template
-(`vm_templates`, made once per node: the API downloads the image, root on
-the node imports it, the only root step), sets cloud-init through the API
-(`deploy` user with the deploy key and sudo, static IP, DNS), resizes the
-system disk, adds the extra disks, starts it, waits for cloud-init,
-installs the QEMU guest agent, then runs bootstrap and base as `deploy`.
-The doctor only knows LXCs and skips VMs.
+`bin/kickstart <host>` does these steps for a VM:
 
-An encrypted data disk with Clevis/Tang (host_vars of the VM; a
-passphrase slot from vault as `vault_luks_passphrase` is the fallback
-when Tang is gone):
+1. It clones the Debian 13 cloud template of the node (`vm_templates`).
+2. It sets cloud-init through the API: the `deploy` user with key and sudo, a static IP address, and DNS.
+3. It resizes the system disk and adds the extra disks.
+4. It starts the VM and waits for cloud-init.
+5. It installs the QEMU guest agent.
+6. It runs bootstrap and base as `deploy`.
+
+You make the template one time per node. The API downloads the image, and root on the node imports it.
+This import is the only step that needs root. The doctor checks only LXCs and skips VMs.
+
+An encrypted data disk uses Clevis and Tang. Tang is a server that helps to unlock the disk at boot.
+Put these settings in the `host_vars` of the VM.
+A passphrase from the vault (`vault_luks_passphrase`) is the fallback if Tang is not available:
 
 ```yaml
 luks_format: true              # only for the first run on a blank disk
@@ -124,38 +133,38 @@ luks_devices:
     tang_thp: <thumbprint>     # optional pin, printed by playbooks/tang.yml
 ```
 
-At boot the volume unlocks through Tang once the network is up
-(`_netdev`, `clevis-luks-askpass`). Without Tang the VM still boots
-(`nofail`) and keeps the volume locked; if Tang comes back within
-`luks_unlock_timeout` (120 s) it unlocks by itself, later
-`playbooks/luks.yml --skip-tags luks_format` unlocks and mounts it.
+CAUTION: Set `luks_format: true` only for the first run on a blank disk. Formatting deletes all data.
+
+The volume unlocks through Tang when the network is available (`_netdev`, `clevis-luks-askpass`).
+Without Tang, the VM starts (`nofail`) and the volume stays locked.
+If Tang returns within `luks_unlock_timeout` (120 s), the volume unlocks automatically.
+After that time, run `playbooks/luks.yml --skip-tags luks_format` to unlock and mount it.
 
 ## Why it is split from deploy
 
-Creating and patching a host is rare, root-ish and needs the Proxmox
-API. Deploying a stack is routine, runs from CI and needs only SSH to the
-deploy user. Keeping them apart means the CI token that deploys stacks
-never needs the right to create or delete guests, and a bad inventory
-edit is reviewed in the repo that owns hosts.
+Host creation and patching are rare, and they need high privileges and the Proxmox API.
+Stack deployment is frequent. It runs from CI and uses SSH to the deploy user.
+Thus, the CI token that deploys stacks does not need the right to create or delete guests.
+A bad inventory change gets its review in the repo that owns the hosts.
 
-Applying anything to hosts (bootstrap, base, patch, upgrades) is run by
-hand on purpose, not from CI: patching the GitLab host or the runner
-restarts the thing that would run the job. CI only validates and reports.
+Run bootstrap, base, patch and upgrades manually, not from CI.
+Patching the GitLab host or the runner can restart the system that runs the job.
+CI only validates and reports.
 
 ## How deploy reads this inventory
 
-`deploy/ansible.cfg` can list two inventory sources, later ones win:
+`deploy/ansible.cfg` can list two inventory sources. The later source has priority:
 
 ```ini
 [defaults]
 inventory = ../infra/inventory, inventory/
 ```
 
-so hosts, groups, `ansible_host`, `proxmox_node` and `proxmox_vmid` come
-from here and deploy's own `inventory/` only adds stack variables and
-secrets. In CI the job clones this repo next to deploy before running
-Ansible, using the job token (this project must list deploy under
-Settings > CI/CD > Job token permissions):
+Hosts, groups, `ansible_host`, `proxmox_node` and `proxmox_vmid` come from this repo.
+The inventory of deploy adds only stack variables and secrets.
+
+In CI, the job clones this repo next to deploy with the job token.
+Add deploy to the allowed projects in Settings > CI/CD > Job token permissions:
 
 ```yaml
 before_script:
@@ -166,17 +175,20 @@ before_script:
       "$CI_PROJECT_DIR/../infra"
 ```
 
-The sample `deploy/` in this repository still ships its own
-self-contained `inventory/hosts.ini`, so it runs without infra. To switch
-it over, make the two edits above, delete its `hosts.ini`/`groups.ini`
-host lines, and keep `managed` in `99-organisational_groups` (deploy's
-preflight asserts it matches the hosts that define stacks).
+The sample `deploy/` has its own `inventory/hosts.ini`, so it runs without infra.
+To use infra instead:
 
-Secrets follow the same pattern in both repos: **one file per stack, one
-`!vault` value per key**, next to the group that uses it:
-`group_vars/production/vault_<stack>.yml` in deploy,
-`group_vars/ci_runner/vault_gitlab_runner.yml` here. Only
-`*.yml.example` files are committed.
+1. Make the two changes above.
+2. Delete the host lines in `hosts.ini` and `groups.ini` of deploy.
+3. Keep `managed` in `99-organisational_groups`. The preflight of deploy compares it with the hosts that have stacks.
+
+Both repos use the same pattern for secrets: **one file per stack, one `!vault` value per key**.
+Each file is next to the group that uses it:
+
+- `group_vars/production/vault_<stack>.yml` in deploy
+- `group_vars/ci_runner/vault_gitlab_runner.yml` in infra
+
+Commit only the `*.yml.example` files.
 
 ```
 ansible-vault encrypt_string --vault-password-file .vault_pass.txt \
@@ -185,21 +197,23 @@ ansible-vault encrypt_string --vault-password-file .vault_pass.txt \
 
 ## What is verified
 
-Checked by running them: `ansible-inventory --graph`,
-`ansible-playbook --syntax-check` on every playbook, `bash -n` on every
-script, Jinja rendering of the k3s templates, and
+**Run here:** `ansible-inventory --graph`, `ansible-playbook --syntax-check` on each playbook,
+`bash -n` on each script, Jinja rendering of the k3s templates, and
 `scripts/proxmox-api-token.sh` against a stand-in for `pveum`.
 
-**Run on a real Proxmox VE 9.2 cluster in the private original
-(2026-11-30), then ported here:** the doctor (an existing LXC, a new one
-with keyctl, a missing template and `dir` storage), creating an LXC and a
-cloud-init VM with `bin/kickstart`, `tang.yml`, and `luks.yml`: format,
-Tang binding, reboot with automatic unlock, reboot with Tang down (boots,
-stays locked, unlocks by itself when Tang returns), recovery after the
-timeout, the passphrase slot, idempotent re-runs, and the guard refusing
-a non-blank disk.
+**Run on a Proxmox VE 9.2 cluster in the private original (2026-11-30), then copied here:**
 
-**Also tested:** LXC creation, snapshots, `patch.yml`, `dist_upgrade.yml`,
-`gitlab_runner`, `k3s.yml`, the Helm values, `roles/zot` and
-`registry.yml`, `k3s_embedded_registry` and
-`k3s_registry_mirrors`/`k3s_registry_configs`.
+- The doctor: an existing LXC, a new LXC with keyctl, a missing template and `dir` storage
+- The creation of an LXC and a cloud-init VM with `bin/kickstart`
+- `tang.yml`
+- `luks.yml`: format, Tang binding, and a reboot with automatic unlock
+- `luks.yml` without Tang: the VM starts, the volume stays locked and unlocks when Tang returns
+- Recovery after the timeout, the passphrase slot, repeated runs without changes, and the refusal to format a disk that is not blank
+
+**Run each night in the private original since 2026-12-01, then copied here:**
+`backup.yml` on 7 hosts, and one restore test (Vaultwarden). The weekly prune has not run yet.
+The copy here has not run against real storage.
+
+**Also tested:** LXC creation, snapshots, `patch.yml`, `dist_upgrade.yml`, `gitlab_runner`,
+`k3s.yml`, the Helm values, `roles/zot`, `registry.yml`, `k3s_embedded_registry`,
+`k3s_registry_mirrors` and `k3s_registry_configs`.

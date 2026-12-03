@@ -1,0 +1,16 @@
+---
+# Copy to vault_restic.yml (gitignored) and replace every value with an
+# encrypted one:
+#
+#   ansible-vault encrypt_string --vault-password-file .vault_pass.txt \
+#     --name vault_restic_password 'REPLACE_ME'
+#
+# Keep a second copy of the repo password outside the lab: without it the
+# backups cannot be read.
+vault_restic_s3_access_key: "REPLACE_ME"
+vault_restic_s3_secret_key: "REPLACE_ME"
+vault_restic_password: "REPLACE_ME"
+
+# Optional: project access token (Guest, api) that opens a GitLab issue
+# when a backup fails. Leave it out for no reporting.
+# vault_restic_gitlab_token: "REPLACE_ME"
