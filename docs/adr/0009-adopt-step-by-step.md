@@ -25,6 +25,22 @@
    Each stack is its own compose project, so `remove_orphans` affects only that project.
 4. Each part is optional and comes later when needed: runners, registry, k3s, VMs, Tang, backups.
 5. A new homelab uses the same path. It starts with one host and adds the next ones.
+6. A full move is never necessary. Hosts and stacks can stay outside the repo for as long as the user wants.
+
+## Two rails, not a move now
+
+In an existing homelab, the repo runs on a second rail next to the current setup.
+The old rail keeps running. The user moves one host or one stack to the new rail when it is ready.
+
+| | This repo | A platform that installs itself |
+|---|---|---|
+| Start | One host or one stack | The platform must own the setup from the start |
+| Existing hosts | Run next to the managed ones | Move now, or the old and the new parts get in the way of each other |
+| Speed of the move | The choice of the user | The pace of the platform |
+| Stop after a step | The lab still works | A half move is hard to keep |
+
+In short: you can move everything into the repo, but you do not need to.
+See the [trade-offs](../wiki/design-decisions.md#trade-offs) for the projects that make more decisions for you.
 
 ## Rejected options
 
