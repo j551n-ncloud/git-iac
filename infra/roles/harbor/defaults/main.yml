@@ -1,0 +1,161 @@
+---
+# OPTIONAL registry: Harbor (https://goharbor.io), an alternative to roles/zot.
+# A registry host runs zot OR Harbor, never both (registry_kind in
+# inventory/group_vars/services_registry/vars.yml, default zot).
+#
+# Why Harbor: projects with access control, robot accounts, a built-in Trivy
+# scan, retention and a web UI. It costs more than zot: about ten containers
+# and 4 GB of RAM. Use zot if you only need a push registry and a cache.
+#
+# How it is installed: Harbor's own online installer, not a hand-written
+# compose file. The role renders harbor.yml, Harbor's installer (install.sh,
+# which runs ./prepare) generates docker-compose.yml and the container
+# config, and a systemd unit then runs that compose file. The role never edits
+# the generated files.
+#
+# NOT RUN by the author of this sample, only syntax-checked and rendered.
+# The version is the latest release on 2026-12-03 and the harbor.yml keys
+# were compared with that release's harbor.yml.tmpl. Check
+# https://goharbor.io/docs/ before the first run.
+
+# --- version and download ---------------------------------------------
+# Pin on purpose. The ONLINE installer is small (12 KB): install.sh then
+# pulls the Harbor images from Docker Hub, so the host needs internet.
+harbor_version: "v2.15.5"
+harbor_installer_url: "https://github.com/goharbor/harbor/releases/download/{{ harbor_version }}/harbor-online-installer-{{ harbor_version }}.tgz"
+# Harbor publishes only an md5sum file (and sigstore bundles) next to the
+# release. md5 is weak, so the role pins TWO values and checks both:
+#   harbor_installer_md5     copied from the release's md5sum file
+#   harbor_installer_sha256  computed by the author from the same download
+# Update both with the version. Compute them with:
+#   curl -fsSLO <harbor_installer_url> && sha256sum harbor-online-installer-*.tgz
+harbor_installer_md5: "0499d89c0cd12dd8f0ef82b07c005fd7"
+harbor_installer_sha256: "6b3aa89c868d975549be7dad7238bf1f674fc248711a0913b42d65832f589b7d"
+# The "_version" key of harbor.yml. It is the version of the CONFIG FILE
+# format, taken from harbor.yml.tmpl, not the release. Do not change it
+# unless the new release's harbor.yml.tmpl says so.
+harbor_config_version: "2.15.0"
+
+# --- layout -----------------------------------------------------------
+# Each version unpacks to its own directory, <harbor_base_dir>/<version>.
+# The file <harbor_base_dir>/installed-version records what ./install.sh
+# last installed. The role only runs the installer when that file is
+# missing (first install) or differs from harbor_version (an upgrade).
+harbor_base_dir: /opt/harbor
+harbor_install_dir: "{{ harbor_base_dir }}/{{ harbor_version }}"
+# Images, database, registry blobs and the Harbor secret keys. Put it on a
+# disk that has room: the proxy caches grow. Back it up: it holds
+# secret/keys, without which the stored credentials are lost.
+harbor_data_volume: /srv/harbor
+
+# --- upgrades ---------------------------------------------------------
+# A new harbor_version on a host that already runs Harbor is REFUSED. A
+# release can change the database schema, and the migration runs on the
+# first start and cannot be undone. Read
+# https://goharbor.io/docs/main/administration/upgrade/ first, back up
+# harbor_data_volume (and the database dump), take an LXC snapshot, then set
+# this to true for one run. The role stops the old stack and installs the
+# new version with a harbor.yml rendered from this role (the equivalent of
+# Harbor's config migrator). Set it back to false afterwards.
+harbor_allow_upgrade: false
+
+# --- web and registry endpoint ----------------------------------------
+# DNS name or LAN address clients use. Harbor builds token URLs from it,
+# so "localhost" or 127.0.0.1 does not work.
+harbor_hostname: "{{ inventory_hostname }}"
+harbor_http_port: 80
+harbor_https_port: 443
+# Paths ON THE HOST of a certificate (full chain) and key. Empty means
+# PLAIN HTTP: acceptable on a LAN you control, and a real exposure
+# anywhere else, because logins and images then cross the wire in the
+# clear. Plain HTTP also means every client needs to be told to accept it
+# (docker "insecure-registries", containerd/k3s "http://" endpoints,
+# TRIVY_INSECURE=true), see docs/proxmox-tutorial.md. Harbor itself
+# mounts the files, so they must exist before the first run.
+harbor_tls_cert: ""
+harbor_tls_key: ""
+
+# --- secrets ----------------------------------------------------------
+# From vault, see inventory/group_vars/services_registry/vault_harbor.yml.example.
+# harbor_admin_password is only read on the FIRST start of Harbor's
+# database. A later change here does not change the admin password: use
+# the web UI.
+harbor_admin_password: "{{ vault_harbor_admin_password }}"
+harbor_db_password: "{{ vault_harbor_db_password }}"
+
+# --- Trivy and other harbor.yml values ----------------------------------
+# Trivy scanner (install.sh --with-trivy). It downloads its vulnerability
+# database from ghcr.io. Costs about 1 GB of RAM at scan time.
+harbor_trivy: true
+harbor_log_level: info
+harbor_log_rotate_count: 50
+harbor_log_rotate_size: 200M
+harbor_log_location: /var/log/harbor
+# Proxy for Harbor's own outbound traffic (proxy-cache upstreams, Trivy).
+# Empty means none.
+harbor_http_proxy: ""
+harbor_https_proxy: ""
+harbor_no_proxy: ""
+# Remove unfinished blob uploads after this age.
+harbor_upload_purging_age: 168h
+harbor_upload_purging_interval: 24h
+
+# --- health check -----------------------------------------------------
+harbor_health_retries: 60
+harbor_health_delay: 10
+
+# --- configuration through the Harbor API -----------------------------
+# Optional and idempotent: the role logs in as "admin" and creates what is
+# missing, never deletes or changes what exists (except the GC schedule).
+# Skipped in --check, because it needs the running Harbor.
+harbor_api_setup: true
+
+# Proxy-cache projects, the pull-through cache for docker.io and ghcr.io.
+# Images come as <host>/<project>/<path>, for example
+#   registry1.example.com/dockerhub/library/alpine:3.20
+#   registry1.example.com/ghcr/owner/image:tag
+# which is what the rewrite rules in k3s_registry_mirrors expect.
+# Optional per entry: username and password (an upstream login, Docker Hub
+# raises the anonymous rate limit for a logged-in account), for example
+#   username: "{{ vault_harbor_dockerhub_user }}"
+#   password: "{{ vault_harbor_dockerhub_token }}"
+# Set harbor_proxy_caches: [] to create none.
+harbor_proxy_caches:
+  - project: dockerhub
+    endpoint_name: dockerhub-upstream
+    type: docker-hub
+    url: https://hub.docker.com
+  - project: ghcr
+    endpoint_name: ghcr-upstream
+    type: github-ghcr
+    url: https://ghcr.io
+# true: anyone who can reach the host can PULL from the cache without a
+# login (what k3s nodes and docker daemons need). Pushing always needs one.
+harbor_proxy_cache_public: true
+
+# Project the build pipeline pushes to: REGISTRY_PROJECT in build/. Empty
+# means none. It is private, so pulls need a login (a robot account).
+harbor_push_project: library
+harbor_push_project_public: false
+
+# Robot account for the build pipeline (REGISTRY_USER and REGISTRY_PASSWORD),
+# with push and pull on harbor_push_project. Off by default.
+# Harbor shows the secret ONLY when it creates the robot. The role never
+# prints it (no_log): it writes it once to harbor_robot_secret_file
+# (root only, mode 0600). Copy it into the CI/CD variable, then delete the
+# file. The robot is created once: if it exists, the role leaves it alone.
+# Harbor adds a prefix to the name: the login is "robot$build" by default.
+harbor_robot_create: false
+harbor_robot_name: build
+harbor_robot_secret_file: "{{ harbor_base_dir }}/robot-{{ harbor_robot_name }}.secret"
+
+# Garbage collection (frees the disk after images are deleted) as a Harbor
+# schedule, not a cron job. Six fields: second minute hour day month weekday.
+# The default is Sunday 03:00. Deletes untagged artifacts.
+harbor_gc_enabled: true
+harbor_gc_cron: "0 0 3 * * 0"
+harbor_gc_delete_untagged: true
+
+# Where the role itself reaches Harbor (health check, API). Not a setting
+# for clients. With TLS Harbor redirects plain HTTP, so it uses https.
+harbor_local_url: "{{ 'https://127.0.0.1:' ~ harbor_https_port if (harbor_tls_cert | length > 0 and harbor_tls_key | length > 0) else 'http://127.0.0.1:' ~ harbor_http_port }}"

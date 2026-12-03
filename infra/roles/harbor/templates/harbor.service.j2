@@ -1,0 +1,25 @@
+# Managed by Ansible (roles/harbor in infra). Local changes are overwritten.
+#
+# Runs the docker-compose.yml that Harbor's installer generated in
+# {{ harbor_install_dir }}. "compose down" before every start is on purpose:
+# Harbor's containers log to syslog through harbor-log, and after a reboot
+# they race it (they start before harbor-log listens and fail). A clean
+# start brings harbor-log up first.
+[Unit]
+Description=Harbor registry ({{ harbor_version }})
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+WorkingDirectory={{ harbor_install_dir }}
+Environment=COMPOSE_PROJECT_NAME=harbor
+Restart=on-failure
+RestartSec=10
+ExecStartPre=-/usr/bin/docker compose -f {{ harbor_install_dir }}/docker-compose.yml down
+ExecStart=/usr/bin/docker compose -f {{ harbor_install_dir }}/docker-compose.yml up
+ExecStop=/usr/bin/docker compose -f {{ harbor_install_dir }}/docker-compose.yml down
+TimeoutStopSec=300
+
+[Install]
+WantedBy=multi-user.target

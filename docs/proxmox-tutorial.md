@@ -5,12 +5,13 @@ the [`infra/`](../infra) repo of this project. The default path is **one
 LXC as GitLab runner**. A three-node k3s runner cluster is an optional,
 heavier second path (section 9). Between the runner and the app hosts it
 sets up where the images live (section 5): GitLab's own registry by default,
-or optionally your own zot.
+or optionally your own zot or Harbor.
 
 > **What is verified.** This setup has been tested: creating LXCs,
 > snapshots, patching, the Debian upgrade, the `gitlab_runner` role,
 > `k3s.yml` and the Helm values, the `zot` registry, the k3s embedded
-> registry mirror and the Trivy CI jobs. Your environment will differ, so
+> registry mirror and the Trivy CI jobs. The `harbor` role is only syntax and
+> render checked and has not run. Your environment will differ, so
 > use `--check` and snapshots as your safety net.
 
 ```mermaid
@@ -206,7 +207,7 @@ If `apt update` complains that GitLab's repo has no `trixie` suite, set
 
 The build pipeline (`build/`) pushes the images it builds somewhere, the
 deploy repo pins them by that name, and the app hosts pull them from it.
-Pick one.
+Pick one. A registry host runs zot or Harbor, not both.
 
 ### Option A: GitLab's built-in registry (default, nothing to install)
 
@@ -303,15 +304,95 @@ cluster network (k3s's embedded registry mirror, built on Spegel). It is off
 by default, needs port 5001 between the nodes, and complements zot rather
 than replacing it: zot caches from the internet, this shares between nodes.
 
-### Harbor
+### Option C: Harbor (own registry with projects, robot accounts and Trivy)
 
-The author's own setup runs [Harbor](https://goharbor.io) (it has per-project
-robot accounts, replication and a built-in Trivy scan). It is not part of
-this repo's infra and nothing here requires it, but the old variables
-`HARBOR_URL`, `HARBOR_PROJECT`, `HARBOR_ROBOT_USER` and `HARBOR_ROBOT_TOKEN`
-still work as fallbacks: the build pipeline uses them when no `REGISTRY_*`
-variable is set, and `CVE_BACKEND=harbor` reads Harbor's own scan results.
-An existing Harbor setup needs no change.
+[Harbor](https://goharbor.io) is a larger registry than zot. It has projects, robot accounts, a web UI and a built-in Trivy scan.
+It is optional and an alternative to Option B. One registry host runs zot **or** Harbor, never both.
+The old variables `HARBOR_URL`, `HARBOR_PROJECT`, `HARBOR_ROBOT_USER` and `HARBOR_ROBOT_TOKEN` still work as fallbacks.
+`CVE_BACKEND=harbor` reads Harbor's own scan results.
+
+| Resource | Value |
+|---|---|
+| RAM | about 4 GB (`lxc_memory: 4096`) |
+| CPU cores | 2 |
+| Disk | 40 GB at the minimum, 60 GB or more with the caches |
+| LXC feature | `nesting=1` |
+
+WARNING: Harbor runs about ten containers and needs the full RAM value. With less RAM the containers stop without a clear message.
+
+CAUTION: Harbor needs internet access to Docker Hub and ghcr.io. The online installer pulls the images from there.
+
+1. Uncomment `registry1` in `inventory/02-services` (group `services_registry`) and set a free address.
+2. Open `inventory/group_vars/services_registry/vars.yml`. Set `registry_kind: harbor`. Set `lxc_memory: 4096`.
+3. Create the LXC:
+
+   ```
+   bin/kickstart registry1
+   ```
+4. Create the vault file from the example. Encrypt the admin password and the database password:
+
+   ```
+   cp inventory/group_vars/services_registry/vault_harbor.yml.example \
+      inventory/group_vars/services_registry/vault_harbor.yml
+   ansible-vault encrypt_string --vault-password-file .vault_pass.txt \
+      --name vault_harbor_admin_password 'PASSWORD'
+   ansible-vault encrypt_string --vault-password-file .vault_pass.txt \
+      --name vault_harbor_db_password 'PASSWORD'
+   ```
+
+   Paste each output over the placeholder. The file is gitignored.
+5. Set `harbor_hostname` to the DNS name that clients use. Do not use `localhost` or `127.0.0.1`.
+6. Run the playbook:
+
+   ```
+   ansible-playbook playbooks/harbor.yml --vault-password-file .vault_pass.txt --check
+   ansible-playbook playbooks/harbor.yml --vault-password-file .vault_pass.txt
+   ```
+
+   The role downloads the pinned installer and checks it with two checksums.
+   It runs Harbor's own installer, starts Harbor with `harbor.service` and waits for `/api/v2.0/health`.
+   Then it creates the proxy-cache projects `dockerhub` and `ghcr`, the push project `library` and the garbage collection schedule.
+7. Optional: set `harbor_robot_create: true` and run the playbook again.
+   The role creates the robot account `robot$build`. It writes the secret one time to `/opt/harbor/robot-build.secret` (mode 0600).
+   Copy the user and the secret into the CI/CD variables. Then delete the file.
+8. TLS or not. With `harbor_tls_cert` and `harbor_tls_key` empty, Harbor serves **plain HTTP** on port 80.
+   On a LAN that you control, this is the simple choice. Logins and images are then readable on the wire.
+   Each client must accept it: `"insecure-registries": ["registry1.example.com"]` in `/etc/docker/daemon.json` of a Docker host,
+   an `http://` endpoint in the `registries.yaml` of k3s, and `TRIVY_INSECURE=true` for Trivy.
+   Use certificates for anything beyond that LAN.
+
+WARNING: The role refuses to upgrade a Harbor that already runs. A release can migrate the database, and you cannot undo this.
+Read the [upgrade guide](https://goharbor.io/docs/main/administration/upgrade/) first. Back up `harbor_data_volume` and take a snapshot.
+Then set `harbor_allow_upgrade: true` for one run.
+
+**Build variables.** Set these CI/CD variables in the build project:
+
+| Variable | Value |
+|---|---|
+| `REGISTRY_URL` | `registry1.example.com` (add `:port` if the port is not 80 or 443) |
+| `REGISTRY_PROJECT` | `library` (the value of `harbor_push_project`) |
+| `REGISTRY_USER` | `robot$build` |
+| `REGISTRY_PASSWORD` | the robot secret |
+
+The images are `registry1.example.com/library/<image>:<tag>`. The `image:` lines of the deploy repo use this path.
+
+**Deploy hosts.** A docker host that pulls from a private project needs a login: `docker login registry1.example.com` with a robot account that has pull access.
+For a plain HTTP Harbor, add the host to `insecure-registries` first. The proxy-cache projects are public for pulls by default.
+
+**Pull-through cache.** The first pull of `registry1.example.com/dockerhub/library/alpine:3.20` fetches the image from Docker Hub.
+Later pulls come from the disk of Harbor. For k3s, mirror both upstreams:
+
+```yaml
+k3s_registry_mirrors:
+  docker.io:
+    endpoint: ["http://192.168.1.65"]
+    rewrite: {"^(.*)$": "dockerhub/$1"}
+  ghcr.io:
+    endpoint: ["http://192.168.1.65"]
+    rewrite: {"^(.*)$": "ghcr/$1"}
+```
+
+Use `https://registry1.example.com` as the endpoint when TLS is on.
 
 ### CVE scanning
 

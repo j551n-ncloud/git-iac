@@ -1,0 +1,26 @@
+---
+# Copy to vault_harbor.yml (gitignored) and replace the values with
+# encrypted ones. Never commit a real password, encrypted or not.
+# Only for registry_kind: harbor (roles/harbor). zot uses vault_zot.yml.
+#
+# Use long random passwords. Create one with:   openssl rand -base64 24
+#
+# vault_harbor_admin_password is the password of the Harbor user "admin".
+# Harbor reads it only when it creates its database, on the first start. A
+# later change here does not change it: change it in the web UI, then here.
+# The Ansible API steps log in with it.
+#
+#   ansible-vault encrypt_string --vault-password-file .vault_pass.txt \
+#     --name vault_harbor_admin_password 'PASSWORD'
+#   ansible-vault encrypt_string --vault-password-file .vault_pass.txt \
+#     --name vault_harbor_db_password 'PASSWORD'
+#
+# and paste each output over the placeholder below (one !vault value per
+# variable).
+vault_harbor_admin_password: "REPLACE_ME"
+vault_harbor_db_password: "REPLACE_ME"
+
+# Optional, for the "username" and "password" keys of an entry in
+# harbor_proxy_caches (Docker Hub login to lift the anonymous pull limit):
+# vault_harbor_dockerhub_user: "REPLACE_ME"
+# vault_harbor_dockerhub_token: "REPLACE_ME"

@@ -1,0 +1,80 @@
+---
+# One proxy-cache entry (loop variable harbor_pc): registry endpoint, then a
+# project that points at it.
+
+- name: "{{ harbor_pc.project }}: look up the registry endpoint"
+  ansible.builtin.uri:
+    url: "{{ harbor_local_url }}/api/v2.0/registries?q=name%3D{{ harbor_pc.endpoint_name }}"
+    url_username: admin
+    url_password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    return_content: true
+  register: harbor_reg
+  no_log: true
+  changed_when: false
+
+- name: "{{ harbor_pc.project }}: create the registry endpoint"
+  ansible.builtin.uri:
+    url: "{{ harbor_local_url }}/api/v2.0/registries"
+    method: POST
+    url_username: admin
+    url_password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    body_format: json
+    body: >-
+      {{ {'name': harbor_pc.endpoint_name, 'type': harbor_pc.type,
+          'url': harbor_pc.url, 'insecure': false}
+         | combine({'credential': {'type': 'basic',
+                                   'access_key': harbor_pc.username,
+                                   'access_secret': harbor_pc.password}}
+                   if (harbor_pc.username | default('') | length > 0) else {}) }}
+    status_code: 201
+  no_log: true
+  changed_when: true
+  when: (harbor_reg.json | selectattr('name', 'equalto', harbor_pc.endpoint_name) | list | length) == 0
+
+- name: "{{ harbor_pc.project }}: read the registry endpoint id"
+  ansible.builtin.uri:
+    url: "{{ harbor_local_url }}/api/v2.0/registries?q=name%3D{{ harbor_pc.endpoint_name }}"
+    url_username: admin
+    url_password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    return_content: true
+  register: harbor_reg2
+  no_log: true
+  changed_when: false
+
+- name: "{{ harbor_pc.project }}: look up the project"
+  ansible.builtin.uri:
+    url: "{{ harbor_local_url }}/api/v2.0/projects?name={{ harbor_pc.project }}"
+    url_username: admin
+    url_password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    return_content: true
+  register: harbor_prj
+  no_log: true
+  changed_when: false
+
+- name: "{{ harbor_pc.project }}: create the proxy-cache project"
+  ansible.builtin.uri:
+    url: "{{ harbor_local_url }}/api/v2.0/projects"
+    method: POST
+    url_username: admin
+    url_password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    body_format: json
+    body:
+      project_name: "{{ harbor_pc.project }}"
+      registry_id: "{{ (harbor_reg2.json | selectattr('name', 'equalto', harbor_pc.endpoint_name) | first).id }}"
+      public: "{{ harbor_proxy_cache_public | bool }}"
+      metadata:
+        public: "{{ 'true' if harbor_proxy_cache_public | bool else 'false' }}"
+    status_code: 201
+  no_log: true
+  changed_when: true
+  when: (harbor_prj.json | selectattr('name', 'equalto', harbor_pc.project) | list | length) == 0
