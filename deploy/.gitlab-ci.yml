@@ -370,12 +370,17 @@ detect-changes:
       hostvars = inv.get("_meta", {}).get("hostvars", {})
       changed = {s.strip() for s in open("stacks.txt") if s.strip()}
       forbidden = {s for s in os.environ.get("FORBIDDEN_STACKS", "").split(",") if s}
+      # Staging is deployed by hand (--limit <staging host>), never by a
+      # merge: a stopped or deleted staging LXC would fail the prod run.
+      staging = set(inv.get("staging", {}).get("hosts", []))
 
       # Both kinds by name: a git stack has a compose overlay in this
       # repo too (compose/<name>/), so a change there is a change to that
       # stack exactly as it is for a docker_stack.
       stacks, hosts = set(), set()
       for host, v in hostvars.items():
+          if host in staging:
+              continue
           for key in ("stacks", "git_stacks"):
               for stack in v.get(key) or []:
                   name = stack.get("name")
@@ -390,6 +395,8 @@ detect-changes:
               if "\t" not in line:
                   continue
               host, name = line.rstrip("\n").split("\t", 1)
+              if host in staging:
+                  continue
               changed.add(name)
               if name not in forbidden:
                   stacks.add(name)
@@ -430,7 +437,8 @@ detect-changes:
 #
 #   DEPLOY_LIMIT=host-a STACK_FILTER=homepage   one stack, one host
 #   DEPLOY_LIMIT=host-b                          every stack on one host
-#   DEPLOY_LIMIT=managed                         every managed stack (default)
+#   DEPLOY_LIMIT=managed:!staging                every managed stack (default)
+#   DEPLOY_LIMIT=staging-x                       a staging host, only by name
 #
 # Use `managed`, not `production`: a play connects to and gathers facts
 # on every host in scope, and several production hosts have no stacks
@@ -450,7 +458,7 @@ deploy:
     name: production
   resource_group: production
   variables:
-    DEPLOY_LIMIT: "managed"
+    DEPLOY_LIMIT: "managed:!staging"
     STACK_FILTER: ""
   script:
     - !reference [.proxmox_creds, script]
@@ -469,9 +477,10 @@ deploy:
       when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       when: manual
-  # No `needs:` on a staging job. There are no staging hosts, so such a
-  # job could only ever be a no-op (or a hard error), and gating
-  # production behind it would be false confidence rather than a test.
+  # No `needs:` on a staging job. Staging is by hand: deploy the branch
+  # with --limit <staging host> before merging. The default limit and
+  # auto-deploy leave the staging group out, so a stopped or deleted
+  # staging LXC can't fail a prod run.
   needs:
     - lint
     - compose-lint
@@ -585,7 +594,7 @@ fleet-report:
   extends: .ansible_deploy
   stage: check
   variables:
-    DEPLOY_LIMIT: "managed"
+    DEPLOY_LIMIT: "managed:!staging"
   script:
     - !reference [.proxmox_creds, script]
     - |
