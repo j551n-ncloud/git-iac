@@ -51,6 +51,34 @@
     harbor_installed_version: "{{ harbor_marker.stdout | default('') | trim }}"
     harbor_run_installer: "{{ (harbor_marker.stdout | default('') | trim) != harbor_version }}"
 
+# Without the marker, a Harbor installed by hand looks like a new host, and
+# the installer would migrate its database. Look for one first.
+- name: Look for Harbor data that this role did not record
+  ansible.builtin.stat:
+    path: "{{ harbor_data_volume }}/database"
+  register: harbor_existing_db
+
+- name: Look for a running Harbor that this role did not record
+  ansible.builtin.command: docker ps -q --filter name=^harbor-core$
+  register: harbor_existing_core
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuse to take over a Harbor that this role did not install
+  ansible.builtin.fail:
+    msg: >-
+      {{ inventory_hostname }} has a Harbor that this role did not install
+      (no {{ harbor_base_dir }}/installed-version, but
+      {{ 'a running harbor-core container' if harbor_existing_core.stdout | default('') | length > 0 else harbor_data_volume ~ '/database' }}).
+      The installer would migrate its database, and that cannot be undone.
+      Stop the old Harbor, back up its data, take a snapshot, then run once
+      with -e harbor_allow_upgrade=true.
+  when:
+    - harbor_installed_version | length == 0
+    - harbor_existing_db.stat.exists or (harbor_existing_core.stdout | default('') | length > 0)
+    - not harbor_allow_upgrade | bool
+
 - name: Refuse to upgrade an existing install
   ansible.builtin.fail:
     msg: >-

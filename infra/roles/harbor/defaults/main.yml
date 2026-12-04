@@ -18,6 +18,8 @@
 # caches, a Docker restart, a reboot and the upgrade refusal. Not tested:
 # TLS, an upgrade with harbor_allow_upgrade, and a harbor.yml change on a
 # running install (the "Regenerate harbor config" handler).
+# A Harbor installed by hand (no installed-version marker, but data in
+# harbor_data_volume or a running harbor-core) is refused, like an upgrade.
 
 # --- version and download ---------------------------------------------
 # Pin on purpose. The ONLINE installer is small (12 KB): install.sh then
