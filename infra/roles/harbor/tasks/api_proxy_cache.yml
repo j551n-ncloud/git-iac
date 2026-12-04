@@ -11,7 +11,7 @@
     validate_certs: false
     return_content: true
   register: harbor_reg
-  no_log: true
+  no_log: "{{ harbor_no_log }}"
   changed_when: false
 
 - name: "{{ harbor_pc.project }}: create the registry endpoint"
@@ -31,7 +31,7 @@
                                    'access_secret': harbor_pc.password}}
                    if (harbor_pc.username | default('') | length > 0) else {}) }}
     status_code: 201
-  no_log: true
+  no_log: "{{ harbor_no_log }}"
   changed_when: true
   when: (harbor_reg.json | selectattr('name', 'equalto', harbor_pc.endpoint_name) | list | length) == 0
 
@@ -44,7 +44,7 @@
     validate_certs: false
     return_content: true
   register: harbor_reg2
-  no_log: true
+  no_log: "{{ harbor_no_log }}"
   changed_when: false
 
 - name: "{{ harbor_pc.project }}: look up the project"
@@ -56,7 +56,7 @@
     validate_certs: false
     return_content: true
   register: harbor_prj
-  no_log: true
+  no_log: "{{ harbor_no_log }}"
   changed_when: false
 
 - name: "{{ harbor_pc.project }}: create the proxy-cache project"
@@ -68,13 +68,14 @@
     force_basic_auth: true
     validate_certs: false
     body_format: json
-    body:
-      project_name: "{{ harbor_pc.project }}"
-      registry_id: "{{ (harbor_reg2.json | selectattr('name', 'equalto', harbor_pc.endpoint_name) | first).id }}"
-      public: "{{ harbor_proxy_cache_public | bool }}"
-      metadata:
-        public: "{{ 'true' if harbor_proxy_cache_public | bool else 'false' }}"
+    # One Jinja expression, so the values keep their types. Templated values
+    # in a YAML mapping arrive as strings, and Harbor rejects "1" for an int.
+    body: >-
+      {{ {'project_name': harbor_pc.project,
+          'registry_id': (harbor_reg2.json | selectattr('name', 'equalto', harbor_pc.endpoint_name) | first).id | int,
+          'public': harbor_proxy_cache_public | bool,
+          'metadata': {'public': 'true' if harbor_proxy_cache_public | bool else 'false'}} }}
     status_code: 201
-  no_log: true
+  no_log: "{{ harbor_no_log }}"
   changed_when: true
   when: (harbor_prj.json | selectattr('name', 'equalto', harbor_pc.project) | list | length) == 0

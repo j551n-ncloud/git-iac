@@ -3,9 +3,11 @@
 # returns the secret once, in the response to the create call. It goes to a
 # root-only file and never into the Ansible output.
 
+# Harbor stores the name with its prefix (robot$build), but the q=name filter
+# matches only the part without it. Tested on v2.15.5.
 - name: Look up the robot account
   ansible.builtin.uri:
-    url: "{{ harbor_local_url }}/api/v2.0/robots?q=name%3Drobot%24{{ harbor_robot_name }}"
+    url: "{{ harbor_local_url }}/api/v2.0/robots?q=name%3D{{ harbor_robot_name }}"
     url_username: admin
     url_password: "{{ harbor_admin_password }}"
     force_basic_auth: true
@@ -41,7 +43,7 @@
   register: harbor_robot_new
   no_log: true
   changed_when: true
-  when: (harbor_robot_found.json | length) == 0
+  when: (harbor_robot_found.json | map(attribute='name') | select('in', [harbor_robot_name, 'robot$' ~ harbor_robot_name]) | list | length) == 0
 
 - name: Store the robot secret (root only, shown once)
   ansible.builtin.copy:

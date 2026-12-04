@@ -13,10 +13,11 @@
 # config, and a systemd unit then runs that compose file. The role never edits
 # the generated files.
 #
-# NOT RUN by the author of this sample, only syntax-checked and rendered.
-# The version is the latest release on 2026-12-03 and the harbor.yml keys
-# were compared with that release's harbor.yml.tmpl. Check
-# https://goharbor.io/docs/ before the first run.
+# Tested on one LXC on a real Proxmox on 2026-12-04 (Debian 13, plain HTTP):
+# install, API setup, a second run without changes, push and pull, the
+# caches, a Docker restart, a reboot and the upgrade refusal. Not tested:
+# TLS, an upgrade with harbor_allow_upgrade, and a harbor.yml change on a
+# running install (the "Regenerate harbor config" handler).
 
 # --- version and download ---------------------------------------------
 # Pin on purpose. The ONLINE installer is small (12 KB): install.sh then
@@ -109,6 +110,11 @@ harbor_health_delay: 10
 # missing, never deletes or changes what exists (except the GC schedule).
 # Skipped in --check, because it needs the running Harbor.
 harbor_api_setup: true
+# The API tasks hide their output (no_log), because a request carries the
+# admin password. Set false for one debug run: uri still masks url_password,
+# but a response body can show more than you want in a CI log. The robot
+# tasks always hide their output, because the response holds the secret.
+harbor_no_log: true
 
 # Proxy-cache projects, the pull-through cache for docker.io and ghcr.io.
 # Images come as <host>/<project>/<path>, for example

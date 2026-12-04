@@ -10,7 +10,7 @@
     validate_certs: false
     return_content: true
   register: harbor_push_prj
-  no_log: true
+  no_log: "{{ harbor_no_log }}"
   changed_when: false
 
 # Harbor creates "library" itself on a new install, so this is often a no-op.
@@ -23,15 +23,48 @@
     force_basic_auth: true
     validate_certs: false
     body_format: json
-    body:
-      project_name: "{{ harbor_push_project }}"
-      public: "{{ harbor_push_project_public | bool }}"
-      metadata:
-        public: "{{ 'true' if harbor_push_project_public | bool else 'false' }}"
+    # One Jinja expression, so the values keep their types. Templated values
+    # in a YAML mapping arrive as strings, and Harbor rejects "1" for an int.
+    body: >-
+      {{ {'project_name': harbor_push_project,
+          'public': harbor_push_project_public | bool,
+          'metadata': {'public': 'true' if harbor_push_project_public | bool else 'false'}} }}
     status_code: 201
-  no_log: true
+  no_log: "{{ harbor_no_log }}"
   changed_when: true
   when: (harbor_push_prj.json | selectattr('name', 'equalto', harbor_push_project) | list | length) == 0
+
+# Harbor's own "library" is PUBLIC on a new install. Creating only when it
+# is missing would leave it public, so set the visibility on what exists.
+- name: Read the push project again
+  ansible.builtin.uri:
+    url: "{{ harbor_local_url }}/api/v2.0/projects?name={{ harbor_push_project }}"
+    url_username: admin
+    url_password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    return_content: true
+  register: harbor_push_prj2
+  no_log: "{{ harbor_no_log }}"
+  changed_when: false
+
+- name: Push project visibility matches harbor_push_project_public
+  vars:
+    harbor_push_prj_cur: "{{ harbor_push_prj2.json | selectattr('name', 'equalto', harbor_push_project) | first }}"
+    harbor_push_prj_want: "{{ 'true' if harbor_push_project_public | bool else 'false' }}"
+  ansible.builtin.uri:
+    url: "{{ harbor_local_url }}/api/v2.0/projects/{{ harbor_push_prj_cur.project_id }}"
+    method: PUT
+    url_username: admin
+    url_password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    body_format: json
+    body: "{{ {'metadata': {'public': harbor_push_prj_want}} }}"
+    status_code: 200
+  no_log: "{{ harbor_no_log }}"
+  changed_when: true
+  when: harbor_push_prj_cur.metadata.public | default('false') != harbor_push_prj_want
 
 - name: Robot account for the build pipeline
   ansible.builtin.include_tasks: api_robot.yml

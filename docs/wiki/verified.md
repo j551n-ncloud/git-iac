@@ -6,8 +6,8 @@
 | **Run on a real Proxmox in the private original, then ported** | the doctor, cloud-init VMs, Tang, LUKS with Clevis including reboot, Tang down, recovery and the refusal to format a non-blank disk (2026-11-30, see [infra/README.md](../../infra/README.md#what-is-verified)) |
 | **Run nightly in the private original since 2026-12-01, then ported** | restic backup of `/DATA` to S3 on 7 hosts, one restore test; the weekly prune has not run yet |
 | **Run here** | `ansible-inventory --graph`, `--syntax-check` on every playbook, `bash -n` on every script, Jinja rendering of the k3s templates, the unit tests in `build/`, `proxmox-api-token.sh` against a stand-in for `pveum` |
-| **Tested** | the `gitlab_runner` role, the first-node handling in `k3s`, the `zot` role, the k3s registry mirror options, the Trivy jobs |
-| **Only syntax and render checked, not run** | the `harbor` role and `harbor.yml` (the API steps ran only against a local stand-in) |
+| **Tested** | the `gitlab_runner` role, the first-node handling in `k3s`, the `zot` role, the k3s registry mirror options, the Trivy jobs, the `harbor` role on plain HTTP (2026-12-04) |
+| **Not tested** | the `harbor` role with TLS, its upgrade path, and a `harbor.yml` change on a running install |
 
 Details per repo: [infra/README.md](../../infra/README.md#what-is-verified),
 [build/README.md](../../build/README.md#cve-scanning).

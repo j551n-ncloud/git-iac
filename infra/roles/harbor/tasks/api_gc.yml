@@ -12,7 +12,7 @@
     return_content: true
     status_code: [200, 404]
   register: harbor_gc
-  no_log: true
+  no_log: "{{ harbor_no_log }}"
   changed_when: false
 
 - name: Work out the GC state
@@ -29,16 +29,14 @@
     force_basic_auth: true
     validate_certs: false
     body_format: json
-    body:
-      schedule:
-        type: Custom
-        cron: "{{ harbor_gc_cron }}"
-      parameters:
-        delete_untagged: "{{ harbor_gc_delete_untagged | bool }}"
-        dry_run: false
-        workers: 1
+    # One Jinja expression, so the values keep their types. Templated values
+    # in a YAML mapping arrive as strings, and Harbor rejects "1" for an int.
+    body: >-
+      {{ {'schedule': {'type': 'Custom', 'cron': harbor_gc_cron},
+          'parameters': {'delete_untagged': harbor_gc_delete_untagged | bool,
+                         'dry_run': false, 'workers': 1}} }}
     status_code: [200, 201]
-  no_log: true
+  no_log: "{{ harbor_no_log }}"
   changed_when: true
   when: >-
     harbor_gc_cur_cron != harbor_gc_cron

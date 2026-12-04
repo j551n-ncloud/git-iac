@@ -10,8 +10,8 @@ or optionally your own zot or Harbor.
 > **What is verified.** This setup has been tested: creating LXCs,
 > snapshots, patching, the Debian upgrade, the `gitlab_runner` role,
 > `k3s.yml` and the Helm values, the `zot` registry, the k3s embedded
-> registry mirror and the Trivy CI jobs. The `harbor` role is only syntax and
-> render checked and has not run. Your environment will differ, so
+> registry mirror, the Trivy CI jobs and the `harbor` role on plain HTTP.
+> Harbor with TLS and its upgrade path are not tested. Your environment will differ, so
 > use `--check` and snapshots as your safety net.
 
 ```mermaid
@@ -352,8 +352,10 @@ CAUTION: Harbor needs internet access to Docker Hub and ghcr.io. The online inst
    The role downloads the pinned installer and checks it with two checksums.
    It runs Harbor's own installer, starts Harbor with `harbor.service` and waits for `/api/v2.0/health`.
    Then it creates the proxy-cache projects `dockerhub` and `ghcr`, the push project `library` and the garbage collection schedule.
+   Harbor makes `library` public on a new install. The role sets it to `harbor_push_project_public` (default private).
 7. Optional: set `harbor_robot_create: true` and run the playbook again.
    The role creates the robot account `robot$build`. It writes the secret one time to `/opt/harbor/robot-build.secret` (mode 0600).
+   The file has two lines: the login name, then the secret.
    Copy the user and the secret into the CI/CD variables. Then delete the file.
 8. TLS or not. With `harbor_tls_cert` and `harbor_tls_key` empty, Harbor serves **plain HTTP** on port 80.
    On a LAN that you control, this is the simple choice. Logins and images are then readable on the wire.

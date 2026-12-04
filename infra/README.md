@@ -220,5 +220,6 @@ The copy here has not run against real storage.
 `k3s.yml`, the Helm values, `roles/zot`, `registry.yml`, `k3s_embedded_registry`,
 `k3s_registry_mirrors` and `k3s_registry_configs`.
 
-**Not run:** `roles/harbor` and `harbor.yml` are only syntax and render checked.
-The harbor.yml keys match the template of Harbor v2.15.5. The API steps ran only against a local stand-in, not against Harbor.
+**Harbor, tested on one LXC (2026-12-04, Debian 13, plain HTTP):** install, API setup, a second run without changes,
+push with the robot account, pull through both caches, no anonymous pull from `library`, a Docker restart, a reboot and the upgrade refusal.
+**Not tested:** TLS, an upgrade with `harbor_allow_upgrade`, and a `harbor.yml` change on a running install.

@@ -5,8 +5,8 @@
 # Skip it if GitLab's built-in registry is enough (the build pipeline's
 # default, nothing to install). Harbor adds projects, robot accounts, a
 # built-in Trivy scan and a pull-through cache for docker.io and ghcr.io, and
-# needs about 4 GB of RAM. Not run by the author, only syntax-checked and
-# rendered, see roles/harbor/defaults/main.yml.
+# needs about 4 GB of RAM. Tested on a real LXC on 2026-12-04, see
+# roles/harbor/defaults/main.yml for what was and was not tested.
 #
 # Before the first run:
 #   1. Uncomment registry1 in inventory/02-services and create it with
