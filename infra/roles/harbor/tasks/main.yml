@@ -1,0 +1,212 @@
+---
+# Harbor through its own online installer, run by systemd afterwards. Docker
+# (with the compose plugin) comes from roles/docker, run before this one in
+# playbooks/harbor.yml. Re-running changes nothing once the installed
+# version matches harbor_version and the config matches.
+
+- name: Passwords are required
+  ansible.builtin.assert:
+    that:
+      - harbor_admin_password | length > 0
+      - harbor_db_password | length > 0
+      - "'REPLACE' not in harbor_admin_password"
+      - "'REPLACE' not in harbor_db_password"
+    fail_msg: >-
+      harbor_admin_password or harbor_db_password is empty or still the
+      placeholder. Create inventory/group_vars/services_registry/vault_harbor.yml
+      from the .example (ansible-vault encrypt_string).
+    quiet: true
+  no_log: true
+
+- name: TLS needs both a certificate and a key
+  ansible.builtin.assert:
+    that: (harbor_tls_cert | length > 0) == (harbor_tls_key | length > 0)
+    fail_msg: Set both harbor_tls_cert and harbor_tls_key, or neither.
+    quiet: true
+
+- name: Warn about plain HTTP
+  ansible.builtin.debug:
+    msg: >-
+      harbor_tls_cert/harbor_tls_key are empty: {{ inventory_hostname }} serves
+      PLAIN HTTP on port {{ harbor_http_port }}. Logins and images are readable on
+      the wire. Fine on a LAN you control, not beyond it.
+  when: harbor_tls_cert | length == 0 or harbor_tls_key | length == 0
+
+# --- what is installed ------------------------------------------------
+- name: Base directory
+  ansible.builtin.file:
+    path: "{{ harbor_base_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Read the installed-version marker
+  ansible.builtin.command: cat {{ harbor_base_dir }}/installed-version
+  register: harbor_marker
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Decide what to do
+  ansible.builtin.set_fact:
+    harbor_installed_version: "{{ harbor_marker.stdout | default('') | trim }}"
+    harbor_run_installer: "{{ (harbor_marker.stdout | default('') | trim) != harbor_version }}"
+
+# Without the marker, a Harbor installed by hand looks like a new host, and
+# the installer would migrate its database. Look for one first.
+- name: Look for Harbor data that this role did not record
+  ansible.builtin.stat:
+    path: "{{ harbor_data_volume }}/database"
+  register: harbor_existing_db
+
+- name: Look for a running Harbor that this role did not record
+  ansible.builtin.command: docker ps -q --filter name=^harbor-core$
+  register: harbor_existing_core
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuse to take over a Harbor that this role did not install
+  ansible.builtin.fail:
+    msg: >-
+      {{ inventory_hostname }} has a Harbor that this role did not install
+      (no {{ harbor_base_dir }}/installed-version, but
+      {{ 'a running harbor-core container' if harbor_existing_core.stdout | default('') | length > 0 else harbor_data_volume ~ '/database' }}).
+      The installer would migrate its database, and that cannot be undone.
+      Stop the old Harbor, back up its data, take a snapshot, then run once
+      with -e harbor_allow_upgrade=true.
+  when:
+    - harbor_installed_version | length == 0
+    - harbor_existing_db.stat.exists or (harbor_existing_core.stdout | default('') | length > 0)
+    - not harbor_allow_upgrade | bool
+
+- name: Refuse to upgrade an existing install
+  ansible.builtin.fail:
+    msg: >-
+      Harbor {{ harbor_installed_version }} is installed and harbor_version is
+      {{ harbor_version }}. The role does not upgrade by default, because a
+      release can migrate the database and the migration cannot be undone.
+      Read https://goharbor.io/docs/main/administration/upgrade/, back up
+      {{ harbor_data_volume }} and the database, take a snapshot, then run
+      once with -e harbor_allow_upgrade=true. To stay on the installed
+      version, set harbor_version: "{{ harbor_installed_version }}".
+  when:
+    - harbor_installed_version | length > 0
+    - harbor_run_installer | bool
+    - not harbor_allow_upgrade | bool
+
+# --- download, verify, unpack -------------------------------------------
+- name: Directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ harbor_base_dir }}/download"
+    - "{{ harbor_install_dir }}"
+    - "{{ harbor_data_volume }}"
+
+- name: Download the online installer (sha256 checked)
+  ansible.builtin.get_url:
+    url: "{{ harbor_installer_url }}"
+    dest: "{{ harbor_base_dir }}/download/harbor-online-installer-{{ harbor_version }}.tgz"
+    checksum: "sha256:{{ harbor_installer_sha256 }}"
+    mode: "0644"
+  register: harbor_download
+
+- name: Check the md5 that Harbor publishes
+  ansible.builtin.stat:
+    path: "{{ harbor_download.dest }}"
+    checksum_algorithm: md5
+  register: harbor_md5
+  when: not ansible_check_mode
+
+- name: The md5 matches the release's md5sum file
+  ansible.builtin.assert:
+    that: harbor_md5.stat.checksum == harbor_installer_md5
+    fail_msg: The installer md5 differs from harbor_installer_md5.
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Unpack the installer
+  ansible.builtin.unarchive:
+    src: "{{ harbor_download.dest }}"
+    dest: "{{ harbor_install_dir }}"
+    remote_src: true
+    extra_opts: ["--strip-components=1"]
+    creates: "{{ harbor_install_dir }}/install.sh"
+
+- name: harbor.yml
+  ansible.builtin.template:
+    src: harbor.yml.j2
+    dest: "{{ harbor_install_dir }}/harbor.yml"
+    mode: "0600"
+  diff: false
+  no_log: true
+  notify: Regenerate harbor config
+
+# --- install (first install or a version change only) -------------------
+- name: Stop the old version before an upgrade
+  ansible.builtin.systemd_service:
+    name: harbor
+    state: stopped
+  when:
+    - harbor_installed_version | length > 0
+    - harbor_run_installer | bool
+    - not ansible_check_mode
+
+# install.sh runs ./prepare (config and docker-compose.yml) and then
+# compose up -d. COMPOSE_PROJECT_NAME keeps one project name across versions.
+- name: Run the Harbor installer
+  ansible.builtin.command:
+    cmd: "./install.sh{{ ' --with-trivy' if harbor_trivy | bool else '' }}"
+    chdir: "{{ harbor_install_dir }}"
+  environment:
+    COMPOSE_PROJECT_NAME: harbor
+  when: harbor_run_installer | bool
+  register: harbor_install
+  changed_when: true
+
+- name: Record the installed version
+  ansible.builtin.copy:
+    content: "{{ harbor_version }}\n"
+    dest: "{{ harbor_base_dir }}/installed-version"
+    mode: "0644"
+  when: harbor_run_installer | bool
+
+# --- systemd -----------------------------------------------------------
+- name: systemd unit
+  ansible.builtin.template:
+    src: harbor.service.j2
+    dest: /etc/systemd/system/harbor.service
+    mode: "0644"
+  notify: Restart harbor
+
+# Restart now rather than at the end of the play, so the check below sees
+# the new config.
+- name: Apply pending changes
+  ansible.builtin.meta: flush_handlers
+
+- name: harbor enabled and running
+  ansible.builtin.systemd_service:
+    name: harbor
+    state: started
+    enabled: true
+    daemon_reload: true
+
+- name: Harbor reports healthy
+  ansible.builtin.uri:
+    url: "{{ harbor_local_url }}/api/v2.0/health"
+    validate_certs: false
+    return_content: true
+  register: harbor_health
+  until: harbor_health.json is defined and harbor_health.json.status | default('') == 'healthy'
+  retries: "{{ harbor_health_retries }}"
+  delay: "{{ harbor_health_delay }}"
+  when: not ansible_check_mode
+  changed_when: false
+
+- name: Configure through the API
+  ansible.builtin.include_tasks: api.yml
+  when:
+    - harbor_api_setup | bool
+    - not ansible_check_mode

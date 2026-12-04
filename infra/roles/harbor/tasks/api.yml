@@ -1,0 +1,42 @@
+---
+# Harbor configuration through its REST API, logged in as the local "admin".
+# Idempotent: a missing registry endpoint, project or robot is created, one
+# that exists is left alone. Every task that carries a password has no_log.
+# Adapted from the proxy-cache and housekeeping approach: look up by name,
+# create on miss. API reference: https://<harbor>/api/v2.0/ (Swagger).
+
+- name: Log in as admin to check the credentials
+  ansible.builtin.uri:
+    url: "{{ harbor_local_url }}/api/v2.0/users/current"
+    url_username: admin
+    url_password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    return_content: true
+  register: harbor_me
+  no_log: "{{ harbor_no_log }}"
+  changed_when: false
+
+- name: admin is a system administrator
+  ansible.builtin.assert:
+    that: harbor_me.json.sysadmin_flag | default(false)
+    fail_msg: >-
+      The "admin" login works but is not a system administrator. If you
+      changed the admin password in the web UI, update vault_harbor_admin_password.
+    quiet: true
+  no_log: "{{ harbor_no_log }}"
+
+- name: Proxy-cache registry endpoints and projects
+  ansible.builtin.include_tasks: api_proxy_cache.yml
+  loop: "{{ harbor_proxy_caches }}"
+  loop_control:
+    loop_var: harbor_pc
+    label: "{{ harbor_pc.project }}"
+
+- name: Push project for the build pipeline
+  ansible.builtin.include_tasks: api_push_project.yml
+  when: harbor_push_project | length > 0
+
+- name: Garbage collection schedule
+  ansible.builtin.include_tasks: api_gc.yml
+  when: harbor_gc_enabled | bool

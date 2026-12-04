@@ -5,7 +5,7 @@ The stacks that run on the guests are in [`deploy/`](../deploy), which can read 
 
 | Repo | What it does |
 |---|---|
-| **infra** (this) | Hosts: creation, bootstrap, packages, security updates, backups and Debian upgrades. It also has the CI runner, and optionally zot and k3s |
+| **infra** (this) | Hosts: creation, bootstrap, packages, security updates, backups and Debian upgrades. It also has the CI runner, and optionally zot or Harbor, and k3s |
 | [**deploy**](../deploy) | Stacks: the compose projects on the hosts |
 
 - For the full procedure, see the [tutorial](../docs/proxmox-tutorial.md).
@@ -70,6 +70,7 @@ flowchart TD
 | `playbooks/backup.yml` | nightly restic backup of `/DATA` to S3 on `[backup_hosts]` (`roles/restic_backup`): systemd timer, SQLite copies, `backup-pre.sh` and `backup-exclude` from the deploy repo, retention, monthly check, optional GitLab issue on failure. Covers only `/DATA`. The sample stacks that keep data elsewhere (Ghost, Vaultwarden) are not covered until you move their data. The GitLab hook needs its host in `[backup_hosts]` |
 | `playbooks/runner.yml` | **default CI path**: `gitlab-runner` from GitLab's apt repo on `[ci_runner]`, docker executor, registered with a `glrt-` token from vault |
 | `playbooks/registry.yml` | **optional**: [zot](https://zotregistry.dev) on `[services_registry]` (`roles/zot`): Docker, a templated `config.json`, htpasswd users from vault, a systemd unit around a pinned image. A push registry and/or on-demand pull-through cache for docker.io and ghcr.io. Not needed with GitLab's built-in registry (the build default) |
+| `playbooks/harbor.yml` | **optional**, instead of zot on the same host (`registry_kind: harbor`): [Harbor](https://goharbor.io) on `[services_registry]` (`roles/harbor`). It uses Harbor's own online installer (pinned, two checksums), a templated `harbor.yml`, a systemd unit with a clean start, and a health wait. Through the API it creates proxy-cache projects for docker.io and ghcr.io, a push project, an optional robot account and the garbage collection schedule. Refuses upgrades unless `harbor_allow_upgrade: true`. Needs about 4 GB of RAM. **Only syntax and render checked, not run** |
 | `playbooks/proxmox.yml` | the Proxmox nodes themselves (`proxmox_nodes`, as root): kernel modules and sysctls for k3s LXCs |
 | `playbooks/k3s.yml` | **optional**: k3s servers (`platform_k3s`), one at a time: pinned version, `config.yaml` (token from vault), restart only on change, wait for Ready |
 | `k3s/gitlab-runner.values.yaml.example` | **optional**: Helm values for the `gitlab-runner` chart, Kubernetes executor, with a commented note on registry mirrors for job and dind pods |
@@ -217,3 +218,7 @@ The copy here has not run against real storage.
 **Also tested:** LXC creation, snapshots, `patch.yml`, `dist_upgrade.yml`, `gitlab_runner`,
 `k3s.yml`, the Helm values, `roles/zot`, `registry.yml`, `k3s_embedded_registry`,
 `k3s_registry_mirrors` and `k3s_registry_configs`.
+
+**Harbor, tested on one LXC (2026-12-04, Debian 13, plain HTTP):** install, API setup, a second run without changes,
+push with the robot account, pull through both caches, no anonymous pull from `library`, a Docker restart, a reboot and the upgrade refusal.
+**Not tested:** TLS, an upgrade with `harbor_allow_upgrade`, and a `harbor.yml` change on a running install.

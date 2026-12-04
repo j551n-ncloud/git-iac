@@ -106,7 +106,7 @@ GitLab's registry has the project in the path. Harbor and zot do not:
 | Registry | Image reference |
 |---|---|
 | GitLab built-in | `registry.gitlab.example.com/<group>/<project>/<image>:<sha>` |
-| Harbor | `registry.example.com/<project>/<image>:<sha>` |
+| Harbor (also `roles/harbor` in infra) | `registry.example.com/<project>/<image>:<sha>` |
 | zot | `registry1.example.com:5000/<project>/<image>:<sha>` |
 
 Two files pass on the result:

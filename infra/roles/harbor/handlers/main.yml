@@ -1,0 +1,16 @@
+---
+- name: Restart harbor
+  ansible.builtin.systemd_service:
+    name: harbor
+    state: restarted
+    daemon_reload: true
+
+# A changed harbor.yml on an installed version: ./prepare regenerates the
+# compose file and container config, then the restart applies them. Not run
+# when the installer ran in this play, it already did both.
+- name: Regenerate harbor config
+  ansible.builtin.command:
+    cmd: "./prepare{{ ' --with-trivy' if harbor_trivy | bool else '' }}"
+    chdir: "{{ harbor_install_dir }}"
+  when: not (harbor_run_installer | default(false) | bool)
+  notify: Restart harbor

@@ -1,0 +1,43 @@
+---
+# Garbage collection as a Harbor schedule. The GET answers 200 with the
+# current schedule, or an empty body when there is none.
+
+- name: Read the GC schedule
+  ansible.builtin.uri:
+    url: "{{ harbor_local_url }}/api/v2.0/system/gc/schedule"
+    url_username: admin
+    url_password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    return_content: true
+    status_code: [200, 404]
+  register: harbor_gc
+  no_log: "{{ harbor_no_log }}"
+  changed_when: false
+
+- name: Work out the GC state
+  ansible.builtin.set_fact:
+    harbor_gc_cur_cron: "{{ (harbor_gc.json | default({})).schedule.cron | default('') if (harbor_gc.json | default({})) is mapping and 'schedule' in (harbor_gc.json | default({})) else '' }}"
+    harbor_gc_cur_untagged: "{{ ((harbor_gc.json | default({})).job_parameters | default('')) is search('\"delete_untagged\":\\s*true') }}"
+
+- name: Create the GC schedule
+  ansible.builtin.uri:
+    url: "{{ harbor_local_url }}/api/v2.0/system/gc/schedule"
+    method: "{{ 'PUT' if harbor_gc_cur_cron | length > 0 else 'POST' }}"
+    url_username: admin
+    url_password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    body_format: json
+    # One Jinja expression, so the values keep their types. Templated values
+    # in a YAML mapping arrive as strings, and Harbor rejects "1" for an int.
+    body: >-
+      {{ {'schedule': {'type': 'Custom', 'cron': harbor_gc_cron},
+          'parameters': {'delete_untagged': harbor_gc_delete_untagged | bool,
+                         'dry_run': false, 'workers': 1}} }}
+    status_code: [200, 201]
+  no_log: "{{ harbor_no_log }}"
+  changed_when: true
+  when: >-
+    harbor_gc_cur_cron != harbor_gc_cron
+    or (harbor_gc_cur_untagged | bool) != (harbor_gc_delete_untagged | bool)

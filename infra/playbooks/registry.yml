@@ -5,6 +5,11 @@
 # registry that is not tied to GitLab. Not run by the author, only
 # syntax-checked, see roles/zot/defaults/main.yml.
 #
+# A registry host runs zot OR Harbor, never both: both want the registry
+# ports and the disk. registry_kind (default zot, see
+# group_vars/services_registry/vars.yml) says which one, and this playbook
+# stops on a host set to harbor. For Harbor use playbooks/harbor.yml.
+#
 # Before the first run:
 #   1. Uncomment registry1 in inventory/02-services and create it:
 #        bin/kickstart registry1
@@ -22,6 +27,15 @@
   hosts: services_registry
   become: true
   gather_facts: true
+  pre_tasks:
+    - name: This host is meant for zot
+      ansible.builtin.assert:
+        that: registry_kind | default('zot') == 'zot'
+        fail_msg: >-
+          registry_kind is "{{ registry_kind | default('zot') }}" for {{ inventory_hostname }}.
+          A registry host runs zot OR Harbor. Use playbooks/harbor.yml for it,
+          or set registry_kind: zot.
+        quiet: true
   roles:
     - docker
     - zot

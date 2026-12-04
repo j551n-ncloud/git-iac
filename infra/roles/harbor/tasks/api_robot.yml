@@ -1,0 +1,63 @@
+---
+# A system-level robot with push and pull on harbor_push_project. Harbor
+# returns the secret once, in the response to the create call. It goes to a
+# root-only file and never into the Ansible output.
+
+# Harbor stores the name with its prefix (robot$build), but the q=name filter
+# matches only the part without it. Tested on v2.15.5.
+- name: Look up the robot account
+  ansible.builtin.uri:
+    url: "{{ harbor_local_url }}/api/v2.0/robots?q=name%3D{{ harbor_robot_name }}"
+    url_username: admin
+    url_password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    return_content: true
+  register: harbor_robot_found
+  no_log: true
+  changed_when: false
+
+- name: Create the robot account
+  ansible.builtin.uri:
+    url: "{{ harbor_local_url }}/api/v2.0/robots"
+    method: POST
+    url_username: admin
+    url_password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+    validate_certs: false
+    body_format: json
+    body:
+      name: "{{ harbor_robot_name }}"
+      description: Build pipeline (managed by Ansible)
+      level: system
+      duration: -1
+      disable: false
+      permissions:
+        - kind: project
+          namespace: "{{ harbor_push_project }}"
+          access:
+            - {resource: repository, action: push}
+            - {resource: repository, action: pull}
+    status_code: 201
+    return_content: true
+  register: harbor_robot_new
+  no_log: true
+  changed_when: true
+  when: (harbor_robot_found.json | map(attribute='name') | select('in', [harbor_robot_name, 'robot$' ~ harbor_robot_name]) | list | length) == 0
+
+- name: Store the robot secret (root only, shown once)
+  ansible.builtin.copy:
+    content: "{{ harbor_robot_new.json.name }}\n{{ harbor_robot_new.json.secret }}\n"
+    dest: "{{ harbor_robot_secret_file }}"
+    mode: "0600"
+  no_log: true
+  when: harbor_robot_new is not skipped
+
+- name: Tell where the secret is
+  ansible.builtin.debug:
+    msg: >-
+      Robot account created. User and secret are in {{ harbor_robot_secret_file }}
+      on {{ inventory_hostname }} (line 1 user, line 2 secret). Copy them into the
+      CI/CD variables REGISTRY_USER and REGISTRY_PASSWORD, then delete the file.
+      Harbor cannot show the secret again.
+  when: harbor_robot_new is not skipped

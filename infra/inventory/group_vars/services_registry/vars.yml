@@ -1,15 +1,33 @@
 ---
-# The optional zot registry LXC (roles/zot, playbooks/registry.yml). The
-# cache grows with every image pulled through it, so the disk is generous.
+# The optional registry LXC: zot (roles/zot, playbooks/registry.yml) or
+# Harbor (roles/harbor, playbooks/harbor.yml). The cache grows with every
+# image pulled through it, so the disk is generous.
+#
+# A registry host runs zot OR Harbor, never both. registry_kind says which,
+# and each playbook stops on a host that is set to the other one. Default
+# zot. For Harbor set it here for the group, or in host_vars for one host,
+# and size the LXC below for Harbor (about 4 GB of RAM, 2 cores, 40 GB or more).
+registry_kind: zot   # zot | harbor
+
+# Sizes for zot. For Harbor use lxc_memory: 4096, lxc_swap: 1024 and keep
+# the disk at 60 or more. Set them BEFORE bin/kickstart creates the LXC.
 lxc_cores: 2
 lxc_memory: 2048
 lxc_swap: 512
 lxc_disk_gb: 60
 lxc_features: "nesting=1"   # keyctl is root@pam only, see all.yml
 
-# The role's defaults (roles/zot/defaults/main.yml) apply. Overrides go
+# The defaults of roles/zot and roles/harbor apply. Overrides go
 # here, for example:
 # zot_port: 5000
 # zot_data_dir: /srv/zot
 # zot_tls_cert: /etc/ssl/registry/fullchain.pem
 # zot_tls_key: /etc/ssl/registry/privkey.pem
+
+# Harbor (registry_kind: harbor), see roles/harbor/defaults/main.yml:
+# harbor_hostname: registry1.example.com
+# harbor_data_volume: /srv/harbor
+# harbor_tls_cert: /etc/ssl/registry/fullchain.pem
+# harbor_tls_key: /etc/ssl/registry/privkey.pem
+# harbor_push_project: library
+# harbor_robot_create: true
