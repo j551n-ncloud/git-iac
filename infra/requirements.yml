@@ -1,5 +1,6 @@
 ---
-# Only ansible.posix is used here (authorized_key in roles/host_bootstrap).
+# Only ansible.posix is used here (authorized_key in roles/host_bootstrap,
+# mount in roles/proxmox_host).
 # Install with: ansible-galaxy collection install -r requirements.yml
 collections:
   - name: ansible.posix

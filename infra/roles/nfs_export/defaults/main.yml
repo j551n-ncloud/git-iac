@@ -1,0 +1,13 @@
+---
+# NFS exports, one file per export set in /etc/exports.d. /etc/exports
+# stays untouched, so a NAS UI that owns it (OpenMediaVault, for example)
+# does not overwrite these entries.
+#
+# nfs_exports:
+#   - name: media                    # -> /etc/exports.d/media.exports
+#     comment: the media server LXC on pve1 reads the media, read-only
+#     path: /srv/media
+#     clients:
+#       - host: 192.168.1.11         # the Proxmox node that mounts it
+#         options: ro,root_squash,all_squash,no_subtree_check,sec=sys
+nfs_exports: []

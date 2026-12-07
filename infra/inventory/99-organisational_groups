@@ -32,6 +32,10 @@ services_apps
 [vms:children]
 staging_vms
 
+# NFS servers (playbooks/nfs.yml, nfs_exports in host_vars). Empty by
+# default; add the group that holds your NAS or file server.
+[nfs_servers:children]
+
 # Tang servers for Clevis disk unlock (playbooks/tang.yml).
 [tang_servers:children]
 staging_tang

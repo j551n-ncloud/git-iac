@@ -1,0 +1,3 @@
+# Managed by infra (roles/nfs_export), do not edit by hand.
+# {{ item.comment | default(item.name) }}
+{{ item.path }} {% for c in item.clients %}{{ c.host }}({{ c.options }}){% if not loop.last %} {% endif %}{% endfor %}
