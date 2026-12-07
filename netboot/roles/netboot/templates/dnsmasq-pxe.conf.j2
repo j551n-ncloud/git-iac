@@ -1,0 +1,15 @@
+# managed by netboot (roles/netboot)
+# Proxy-DHCP: the router hands out addresses, dnsmasq only adds boot info to
+# PXE requests. PXE firmware gets an iPXE binary over TFTP, iPXE (user class
+# "iPXE") gets the start script over HTTP, which asks for the login.
+port=0
+dhcp-range={{ netboot_proxy_subnet }},proxy
+log-dhcp
+enable-tftp
+tftp-root={{ netboot_tftp_root }}
+
+dhcp-userclass=set:ipxe,iPXE
+pxe-service=tag:!ipxe,x86PC,"iPXE",undionly.kpxe
+pxe-service=tag:!ipxe,X86-64_EFI,"iPXE UEFI",snponly.efi
+pxe-service=tag:ipxe,x86PC,"Homelab netboot",{{ netboot_base_url }}/pve/boot.ipxe
+pxe-service=tag:ipxe,X86-64_EFI,"Homelab netboot",{{ netboot_base_url }}/pve/boot.ipxe

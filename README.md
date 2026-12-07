@@ -63,6 +63,7 @@ See [What is verified](docs/wiki/verified.md) for the tested parts.
 | [**infra**](infra) | Creates, updates and backs up the hosts |
 | [**deploy**](deploy) | Runs the Docker Compose stacks on the hosts |
 | [**build**](build) | Builds your own images and opens merge requests for `deploy` |
+| [**netboot**](netboot) | Optional: installs new Proxmox VE nodes over the network (proxy-DHCP, iPXE menu with login, unattended install) |
 
 ```mermaid
 flowchart LR

@@ -1,0 +1,68 @@
+#!ipxe
+# managed by netboot (roles/netboot)
+# Loaded by boot.ipxe after the login; the install entries reuse that login.
+# An install entry only works while playbooks/pve_install.yml -e node=<name>
+# publishes that node's answer, otherwise the server answers 404.
+
+set base {{ netboot_base_url }}
+
+set space:hex 20:20
+set space ${space:string}
+
+:menu
+clear menu
+menu Homelab netboot - next-server: {{ netboot_ip }}
+item --gap Default:
+item local ${space} Boot from local disk
+item --gap Proxmox VE {{ netboot_pve_iso_version }} auto-install (WIPES the disk):
+{% for n in netboot_pve_nodes %}
+item install-{{ n.name }} ${space} {{ n.name }}  {{ n.cidr | regex_replace('/.*$', '') }}{{ '  (' ~ n.label ~ ')' if n.label is defined else '' }}
+{% endfor %}
+item --gap Tools:
+item memtest ${space} Memory test (memtest86+)
+item netbootxyz ${space} netboot.xyz rescue menu (internet)
+item shell ${space} iPXE shell
+item netinfo ${space} Network card info
+choose --default local --timeout 15000 target || goto local
+goto ${target}
+{% for n in netboot_pve_nodes %}
+
+:install-{{ n.name }}
+chain http://${username:uristring}:${password:uristring}@{{ netboot_ip }}:{{ netboot_port }}/pve/install/{{ n.name }}.ipxe || goto failed-{{ n.name }}
+:failed-{{ n.name }}
+echo
+echo Not started: no answer published for {{ n.name }}.
+echo Publish it first: ansible-playbook playbooks/pve_install.yml -e node={{ n.name }}
+prompt Press any key for the menu
+goto menu
+{% endfor %}
+
+:memtest
+iseq ${platform} efi && chain ${base}/pve/tools/memtest86+x64.efi || chain ${base}/pve/tools/memtest86+x64.bin
+goto menu
+
+:netbootxyz
+iseq ${platform} efi && chain tftp://{{ netboot_ip }}/netboot.xyz.efi || chain tftp://{{ netboot_ip }}/netboot.xyz.kpxe
+goto menu
+
+:shell
+echo Type exit to return to the menu
+shell
+goto menu
+
+:netinfo
+echo
+echo Platform ........ ${platform} ${buildarch}
+echo MAC ............. ${net0/mac}
+echo IP .............. ${net0/ip}
+echo Netmask ......... ${net0/netmask}
+echo Gateway ......... ${net0/gateway}
+echo DNS ............. ${net0/dns}
+echo Boot server ..... {{ netboot_ip }} ({{ inventory_hostname }})
+echo
+prompt Press any key for the menu
+goto menu
+
+:local
+echo Booting from local disk
+exit

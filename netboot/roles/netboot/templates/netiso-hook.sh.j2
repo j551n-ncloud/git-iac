@@ -1,0 +1,20 @@
+# --- netiso (netboot, roles/netboot): download the ISO into RAM when proxmox-iso-url= is on the kernel line ---
+isourl=$(sed -n 's/.*proxmox-iso-url=\([^ ]*\).*/\1/p' /proc/cmdline)
+if [ -n "$isourl" ] && [ ! -f /proxmox.iso ]; then
+    echo "netiso: loading NIC drivers"
+    for m in {{ netboot_nic_modules | join(' ') }}; do modprobe -q $m 2>/dev/null; done
+    sleep 3
+    for n in $(ls /sys/class/net | grep -v '^lo$'); do
+        ip link set "$n" up
+        if udhcpc -i "$n" -n -q -t 8 -T 2 -s /usr/share/udhcpc/default.script; then
+            echo "netiso: $n is up, fetching $isourl"
+            if wget -q -O /proxmox.iso "$isourl"; then
+                echo "netiso: ISO downloaded ($(du -m /proxmox.iso | cut -f1) MB)"
+                break
+            fi
+            rm -f /proxmox.iso
+        fi
+    done
+    [ -f /proxmox.iso ] || echo "netiso: download failed, falling back to block device search"
+fi
+# --- end netiso ---

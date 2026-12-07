@@ -1,0 +1,122 @@
+---
+# The pinned Proxmox ISO, prepared to fetch its answer over HTTP, plus the
+# netboot initrd (the ISO's own initrd with extra NIC drivers and a hook
+# that downloads the ISO into RAM). Layout: /srv/pve/<version>/.
+#
+# Sized for a 10 GB LXC, room for one version only: a new version deletes the
+# old files first, so there is no fallback during the build.
+
+- name: Paths
+  ansible.builtin.set_fact:
+    netboot_ver_dir: "{{ netboot_pve_dir }}/{{ netboot_pve_iso_version }}"
+    # the initrd is rebuilt when the module list, hook or build script change
+    netboot_initrd_stamp: >-
+      {{ (netboot_nic_modules | join(' ')
+          ~ lookup('ansible.builtin.template', 'netiso-hook.sh.j2')
+          ~ lookup('ansible.builtin.file', 'build-initrd.sh')
+          ~ lookup('ansible.builtin.file', 'udhcpc.script')) | hash('sha1') }}
+
+- name: Build scripts
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "/usr/local/lib/netboot/{{ item.src }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { src: build-initrd.sh, mode: "0755" }
+    - { src: udhcpc.script, mode: "0644" }
+
+- name: ISO hook
+  ansible.builtin.template:
+    src: netiso-hook.sh.j2
+    dest: /usr/local/lib/netboot/netiso-hook.sh
+    mode: "0644"
+
+- name: Prepared ISO present?
+  ansible.builtin.stat:
+    path: "{{ netboot_ver_dir }}/.iso-ok"
+  register: netboot_iso_ok
+
+- name: Initrd up to date?
+  ansible.builtin.stat:
+    path: "{{ netboot_ver_dir }}/.initrd-{{ netboot_initrd_stamp }}"
+  register: netboot_initrd_ok
+
+- name: New ISO version
+  when: not netboot_iso_ok.stat.exists
+  block:
+    # old flat layout from the hand-made setup of 2026-10-23
+    - name: Old files out (flat layout)
+      ansible.builtin.file:
+        path: "{{ netboot_pve_dir }}/{{ item }}"
+        state: absent
+      loop: [proxmox.iso, initrd, linux26, boot.ipxe, SHA256SUMS]
+
+    - name: Other versions out (no room for two)
+      ansible.builtin.shell: |
+        find {{ netboot_pve_dir }} -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' \
+          ! -name '{{ netboot_pve_iso_version }}' -print -exec rm -rf {} +
+      register: netboot_old_versions
+      changed_when: netboot_old_versions.stdout | length > 0
+
+    - name: Version directory
+      ansible.builtin.file:
+        path: "{{ netboot_ver_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Download proxmox-ve_{{ netboot_pve_iso_version }}.iso
+      ansible.builtin.get_url:
+        url: "{{ netboot_pve_iso_url }}"
+        dest: "{{ netboot_ver_dir }}/original.iso"
+        checksum: "sha256:{{ netboot_pve_iso_sha256 }}"
+        mode: "0644"
+        timeout: 60
+
+    - name: Prepare the ISO for the HTTP answer
+      ansible.builtin.command:
+        argv:
+          - proxmox-auto-install-assistant
+          - prepare-iso
+          - --fetch-from
+          - http
+          - --url
+          - "{{ netboot_answer_url }}"
+          - --output
+          - "{{ netboot_ver_dir }}/proxmox.iso"
+          - "{{ netboot_ver_dir }}/original.iso"
+      changed_when: true
+
+    - name: Original ISO out
+      ansible.builtin.file:
+        path: "{{ netboot_ver_dir }}/original.iso"
+        state: absent
+
+    - name: ISO done
+      ansible.builtin.copy:
+        dest: "{{ netboot_ver_dir }}/.iso-ok"
+        content: "{{ netboot_pve_iso_sha256 }} proxmox-ve_{{ netboot_pve_iso_version }}.iso, url {{ netboot_answer_url }}\n"
+        mode: "0644"
+
+- name: Build the netboot initrd
+  when: not netboot_initrd_ok.stat.exists or not netboot_iso_ok.stat.exists
+  block:
+    - name: Old initrd stamps out
+      ansible.builtin.shell: rm -f {{ netboot_ver_dir }}/.initrd-*
+      changed_when: false
+
+    - name: build-initrd.sh
+      ansible.builtin.command:
+        argv: "{{ ['/usr/local/lib/netboot/build-initrd.sh', netboot_ver_dir ~ '/proxmox.iso', netboot_ver_dir,
+                   '/usr/local/lib/netboot/netiso-hook.sh', '/usr/local/lib/netboot/udhcpc.script'] + netboot_nic_modules }}"
+      register: netboot_build
+      changed_when: true
+
+    - name: Build output
+      ansible.builtin.debug:
+        var: netboot_build.stdout_lines
+
+    - name: Initrd done
+      ansible.builtin.copy:
+        dest: "{{ netboot_ver_dir }}/.initrd-{{ netboot_initrd_stamp }}"
+        content: "{{ netboot_nic_modules | join(' ') }}\n"
+        mode: "0644"

@@ -1,0 +1,35 @@
+#!ipxe
+# managed by netboot (roles/netboot)
+# Start script, the only public one. dnsmasq sends every iPXE client here.
+# The menu needs the login (nginx basic auth on /pve/menu.ipxe and
+# /pve/install/). Without a key press, or after 3 wrong logins, the machine
+# boots from its local disk, so a server with network boot first never hangs.
+
+# Colours of netboot.xyz (their colour.h): cyan text on black, selection
+# white on blue, headings white, input fields black on cyan. Builds without
+# cpair skip these lines.
+cpair --foreground 6 --background 0 1 ||
+cpair --foreground 7 --background 4 2 ||
+cpair --foreground 7 --background 0 3 ||
+cpair --foreground 0 --background 6 4 ||
+cpair --foreground 7 --background 1 5 ||
+cpair --foreground 6 --background 4 6 ||
+cpair --foreground 0 --background 7 7 ||
+
+echo
+echo Homelab netboot ({{ inventory_hostname }}, {{ netboot_ip }})
+prompt --timeout 10000 Press any key within 10 s for the netboot menu, otherwise boot from local disk && goto login || goto local
+
+:login
+{% for try in [1, 2, 3] %}
+# try {{ try }} of 3. Down arrow moves to the password, Ctrl-X sends, Ctrl-C boots local
+clear username
+clear password
+login || goto local
+chain http://${username:uristring}:${password:uristring}@{{ netboot_ip }}:{{ netboot_port }}/pve/menu.ipxe && goto local ||
+echo Wrong login.
+{% endfor %}
+
+:local
+echo Booting from local disk
+exit

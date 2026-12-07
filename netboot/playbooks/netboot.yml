@@ -1,0 +1,11 @@
+---
+# Netboot server (roles/netboot): dnsmasq proxy-DHCP, own iPXE menu with
+# login, the pinned Proxmox ISO and the netboot initrd. Installing a node is
+# a separate step: playbooks/pve_install.yml.
+#   ansible-playbook playbooks/netboot.yml --check --diff
+#   ansible-playbook playbooks/netboot.yml
+- name: Netboot server
+  hosts: netboot
+  force_handlers: true
+  roles:
+    - netboot

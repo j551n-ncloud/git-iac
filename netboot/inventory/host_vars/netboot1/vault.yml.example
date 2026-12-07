@@ -1,0 +1,11 @@
+---
+# Copy to vault.yml and encrypt the values:
+#   ansible-vault encrypt_string --vault-password-file .vault_pass.txt 'VALUE' --name vault_netboot_password
+#
+# vault_pve_root_password_hash: root password of new nodes, SHA-512 crypt:
+#   openssl passwd -6
+# vault_netboot_user, vault_netboot_password: the menu login. Lowercase
+#   letters and digits only, without y and z (iPXE uses a US keyboard layout).
+vault_pve_root_password_hash: "CHANGE-ME"
+vault_netboot_user: "CHANGE-ME"
+vault_netboot_password: "CHANGE-ME"

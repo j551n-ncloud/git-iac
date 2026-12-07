@@ -1,0 +1,21 @@
+#!ipxe
+# managed by netboot (playbooks/pve_install.yml), node {{ netboot_node.name }}
+echo
+echo ==== Proxmox VE {{ netboot_pve_iso_version }} AUTOMATED install of {{ netboot_node.name }} ({{ netboot_node.cidr }}) ====
+echo ==== This WIPES the internal SATA/NVMe disk ====
+echo
+prompt --key y --timeout 15000 Press y within 15 s to install (German keyboard: the Z key), anything else aborts && goto install || goto abort
+
+:install
+# drop the menu and anything else iPXE still holds, or the kernel gets no initrd
+imgfree
+kernel {{ netboot_base_url }}/pve/{{ netboot_pve_iso_version }}/linux26 initrd=initrd ro ramdisk_size=16777216 rw quiet splash=silent proxmox-start-auto-installer proxmox-iso-url={{ netboot_base_url }}/pve/{{ netboot_pve_iso_version }}/proxmox.iso
+initrd --name initrd {{ netboot_base_url }}/pve/{{ netboot_pve_iso_version }}/initrd
+imgstat
+sleep 3
+boot
+
+:abort
+echo Aborted, nothing was changed.
+sleep 5
+exit

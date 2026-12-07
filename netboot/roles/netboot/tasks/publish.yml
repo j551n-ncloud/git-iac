@@ -1,0 +1,74 @@
+---
+# Called by playbooks/pve_install.yml -e node=<name>.
+- name: Node is known
+  ansible.builtin.assert:
+    that:
+      - node is defined
+      - netboot_pve_nodes | selectattr('name', 'equalto', node) | list | length == 1
+    fail_msg: "-e node=<name>, one of: {{ netboot_pve_nodes | map(attribute='name') | join(', ') }}"
+    quiet: true
+
+- name: Node settings
+  ansible.builtin.set_fact:
+    netboot_node: "{{ netboot_pve_nodes | selectattr('name', 'equalto', node) | first }}"
+
+- name: Answer file, staged
+  ansible.builtin.template:
+    src: answer.toml.j2
+    dest: "/root/answer-{{ netboot_node.name }}.toml"
+    mode: "0600"
+  no_log: true
+
+- name: Answer file is valid
+  ansible.builtin.command: proxmox-auto-install-assistant validate-answer /root/answer-{{ netboot_node.name }}.toml
+  changed_when: false
+
+- name: Publish, wait, unpublish
+  block:
+    - name: Only one node at a time
+      ansible.builtin.shell: rm -f {{ netboot_pve_dir }}/install/*.ipxe
+      changed_when: false
+
+    # Emptied in place: a new file would leave nginx writing to the old,
+    # deleted one, and the wait below would never see the installer.
+    - name: Fresh answer log
+      ansible.builtin.shell: |
+        touch /var/log/nginx/pve-answer.log
+        chown www-data:adm /var/log/nginx/pve-answer.log
+        truncate -s 0 /var/log/nginx/pve-answer.log
+        nginx -s reopen
+      changed_when: true
+
+    - name: Publish the answer
+      ansible.builtin.copy:
+        src: "/root/answer-{{ netboot_node.name }}.toml"
+        dest: "{{ netboot_pve_dir }}/answer.toml"
+        remote_src: true
+        mode: "0644"
+
+    - name: Publish the install entry
+      ansible.builtin.template:
+        src: install.ipxe.j2
+        dest: "{{ netboot_pve_dir }}/install/{{ netboot_node.name }}.ipxe"
+        mode: "0644"
+
+    - name: Waiting for the installer (boot {{ netboot_node.name }} from the network, pick it in the menu, press y)
+      ansible.builtin.wait_for:
+        path: /var/log/nginx/pve-answer.log
+        # the Proxmox installer fetches with ureq; a test with curl must not count
+        search_regex: '"POST /pve/answer.toml[^"]*" 200 \d+ "[^"]*" "ureq/'
+        timeout: "{{ netboot_publish_timeout }}"
+        sleep: 5
+
+    - name: Installer has its answer
+      ansible.builtin.debug:
+        msg: "{{ netboot_node.name }} fetched its answer and installs now. Watch its console, it reboots by itself."
+  always:
+    - name: Unpublish
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ netboot_pve_dir }}/answer.toml"
+        - "{{ netboot_pve_dir }}/install/{{ netboot_node.name }}.ipxe"
+        - "/root/answer-{{ netboot_node.name }}.toml"
