@@ -10,7 +10,8 @@
 #   ansible-playbook playbooks/base.yml
 #
 # Needs root, through the deploy user's sudo. A host that opted out of
-# sudo (deploy_user_sudo: false in its host_vars) has to be run as root:
+# sudo (deploy_user_sudo: false in its host_vars) is skipped with a hint
+# (tasks/require_root.yml). Run it on its own as root:
 #
 #   ansible-playbook playbooks/base.yml --limit <host> \
 #     -e ansible_user=root -e ansible_become=false --ask-pass
@@ -18,7 +19,10 @@
 - name: Baseline packages and unattended security updates
   hosts: base
   become: true
-  gather_facts: true
+  gather_facts: false   # tasks/require_root.yml gathers them after the sudo check
+  pre_tasks:
+    - name: Hosts without sudo are skipped, not failed
+      ansible.builtin.import_tasks: tasks/require_root.yml
   roles:
     - base
     - role: tailscale

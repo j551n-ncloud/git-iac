@@ -152,14 +152,21 @@
     #
     # {% raw %} because docker's --format is Go templating and would
     # otherwise be eaten by Jinja.
+    # `ps -a`, not plain `ps`: without -a compose lists only running
+    # containers, so one that crashed and stayed down simply dropped out
+    # of the list and the stack passed on whatever was still up. A
+    # container that exited 0 is a finished one-shot (an init or
+    # migration job) and is fine; any other exit code, or dead or
+    # restarting, is not.
     - name: "{{ stack.name }} | Wait until containers are running and healthy"
       ansible.builtin.shell: |
         {% raw %}
-        ids=$(docker compose -f docker-compose.yml ps -q)
+        ids=$(docker compose -f docker-compose.yml ps -a -q)
         [ -n "$ids" ] || { echo "no containers in this project"; exit 1; }
-        out=$(docker inspect                 --format '{{.Name}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}'                 $ids)
+        out=$(docker inspect                 --format '{{.Name}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.State.ExitCode}}'                 $ids)
         echo "$out"
         echo "$out" | awk '{
+          if ($2 == "exited") { if ($4 != 0) bad = 1; next }
           if ($2 != "running")                        bad = 1
           if ($3 == "starting" || $3 == "unhealthy")  bad = 1
         } END { exit bad + 0 }'

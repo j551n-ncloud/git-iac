@@ -15,6 +15,7 @@ vault_ghost_db_password: "CHANGE-ME"
 vault_ghost_mysql_root_password: "CHANGE-ME"
 vault_ghost_mail_password: "CHANGE-ME"
 
+# Only used while vaultwarden_admin_enabled is true (host_vars).
 vault_vaultwarden_admin_token: "CHANGE-ME"
 
 vault_pocketid_encryption_key: "CHANGE-ME"

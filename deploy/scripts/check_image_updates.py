@@ -115,6 +115,12 @@ PIPELINE_WAIT_SECONDS = 60
 SESSION = requests.Session()
 SESSION.headers["User-Agent"] = "deploy-image-update-check/1.0"
 
+# Why latest_stable_tag could not check an image when the registry gave
+# no tag list (timeout, 5xx, rate limit). Unlike every other skip reason
+# this one says nothing about the image, only about this run, so a stack
+# it hits is "unknown", not "up to date" - see check_all.
+REASON_NO_TAGS = "no tag list available from the registry"
+
 
 @dataclass
 class ImageRef:
@@ -362,7 +368,7 @@ def latest_stable_tag(ref: ImageRef) -> tuple[str | None, str | None]:
         return None, f"{ref.registry} is not queried (private/unsupported registry)"
 
     if not tags:
-        return None, "no tag list available from the registry"
+        return None, REASON_NO_TAGS
 
     # Restrict to tags with the same number of dot-separated components as
     # the current one (e.g. "8.0" only compares against other X.Y tags).
@@ -386,9 +392,16 @@ def latest_stable_tag(ref: ImageRef) -> tuple[str | None, str | None]:
     return best_tag, None
 
 
-def check_all() -> list[Outdated]:
+def check_all() -> tuple[list[Outdated], set[str]]:
+    """(outdated images, stacks with an image the registry would not list).
+
+    The second half exists for the closing step in sync_mrs/sync_issues:
+    "nothing outdated in this stack" closes its open MR or issue, and a
+    registry hiccup looks exactly like that. Such a stack keeps whatever
+    is open until a run can actually see its tags again."""
     refs, skips = find_images()
     outdated: list[Outdated] = []
+    unverified: set[str] = set()
     current = 0
     for ref in refs:
         label = f"{ref.registry}/{ref.repo}"
@@ -398,6 +411,8 @@ def check_all() -> list[Outdated]:
             outdated.append(Outdated(ref, latest))
         elif reason:
             skips.append(Skipped(ref.stack, ref.line, f"{label}:{ref.current_tag}", reason))
+            if reason == REASON_NO_TAGS:
+                unverified.add(ref.stack)
         else:
             print(f"  ok      {ref.stack:<12} {label}:{ref.current_tag}")
             current += 1
@@ -408,7 +423,7 @@ def check_all() -> list[Outdated]:
             print(f"  skip    {s.stack:<12} {s.display()}")
             print(f"          {'':<12} {s.reason}")
     print(f"\n  {len(outdated)} update(s), {current} current, {len(skips)} not checked\n")
-    return outdated
+    return outdated, unverified
 
 
 def gitlab_api():
@@ -453,7 +468,7 @@ def issue_body(stack: str, items: list[Outdated]) -> str:
     return "\n".join(lines)
 
 
-def sync_issues(by_stack: dict[str, list[Outdated]]) -> None:
+def sync_issues(by_stack: dict[str, list[Outdated]], unverified: set[str] = frozenset()) -> None:
     creds = gitlab_api()
     if creds is None:
         print("no GitLab API credentials in the environment - printing results only.")
@@ -501,6 +516,9 @@ def sync_issues(by_stack: dict[str, list[Outdated]]) -> None:
     # Any stack that still has an open issue but no outdated images left
     # this run has caught up - close it rather than leaving it stale.
     for stack, issue in by_stack_existing.items():
+        if stack in unverified:
+            print(f"  kept issue !{issue['iid']} for {stack} (registry gave no tag list this run)")
+            continue
         resp = SESSION.put(
             f"{base}/{issue['iid']}",
             headers=headers,
@@ -522,24 +540,53 @@ def get_file_at_ref(base: str, headers: dict, path: str, ref: str) -> str | None
     return resp.text
 
 
-def push_bump_commit(base: str, headers: dict, branch: str, path: str, content: str, message: str) -> bool:
-    """Commit `content` for `path` on `branch` (creating the branch from
-    main if it doesn't exist yet). Returns False without committing if
-    the branch already has this exact content, so a re-run that found
-    nothing new doesn't produce an empty commit."""
-    if get_file_at_ref(base, headers, path, branch) == content:
+def branch_exists(base: str, headers: dict, branch: str) -> bool:
+    encoded = requests.utils.quote(branch, safe="")
+    resp = SESSION.get(f"{base}/repository/branches/{encoded}", headers=headers, timeout=15)
+    if resp.status_code == 404:
         return False
-    resp = SESSION.post(
-        f"{base}/repository/commits",
-        headers=headers,
-        json={
-            "branch": branch,
-            "start_branch": "main",
-            "commit_message": message,
-            "actions": [{"action": "update", "file_path": path, "content": content}],
-        },
-        timeout=20,
-    )
+    resp.raise_for_status()
+    return True
+
+
+def delete_branch(base: str, headers: dict, branch: str) -> None:
+    encoded = requests.utils.quote(branch, safe="")
+    resp = SESSION.delete(f"{base}/repository/branches/{encoded}", headers=headers, timeout=15)
+    if resp.status_code != 404:
+        resp.raise_for_status()
+
+
+def push_bump_commit(base: str, headers: dict, branch: str, path: str, content: str,
+                     message: str, reuse_branch: bool) -> bool:
+    """Commit `content` for `path` on `branch`. Returns False without
+    committing if the branch already has this exact content, so a re-run
+    that found nothing new doesn't produce an empty commit.
+
+    reuse_branch says an open MR is using this branch. Same rule as
+    build/'s open_deploy_mr.py, which hit this first:
+
+    start_branch tells the Commits API to create `branch` fresh off main,
+    and is a 400 against a branch that already exists. Sending it always
+    (as this did) therefore failed the whole run, every stack after this
+    one included, the moment an open MR needed a newer tag, or a closed
+    MR had left its branch behind. So: an MR's branch is committed onto
+    as it is, and a leftover branch no open MR owns is deleted and cut
+    fresh from main, which also keeps the new MR's diff to the one line."""
+    if reuse_branch:
+        if get_file_at_ref(base, headers, path, branch) == content:
+            return False
+    elif branch_exists(base, headers, branch):
+        print(f"  {branch} left over from a closed MR - recreating it from main")
+        delete_branch(base, headers, branch)
+
+    payload = {
+        "branch": branch,
+        "commit_message": message,
+        "actions": [{"action": "update", "file_path": path, "content": content}],
+    }
+    if not reuse_branch:
+        payload["start_branch"] = "main"
+    resp = SESSION.post(f"{base}/repository/commits", headers=headers, json=payload, timeout=20)
     resp.raise_for_status()
     return True
 
@@ -669,7 +716,7 @@ def sync_auto_merge(base: str, headers: dict, stack: str, iid: int, wanted: bool
         print(f"  ! {stack}: auto-merge on MR !{iid} returned {resp.status_code}: {resp.text[:200]}", file=sys.stderr)
 
 
-def sync_mrs(by_stack: dict[str, list[Outdated]]) -> None:
+def sync_mrs(by_stack: dict[str, list[Outdated]], unverified: set[str] = frozenset()) -> None:
     creds = gitlab_api()
     if creds is None:
         print("no GitLab API credentials in the environment - not opening MRs.")
@@ -697,9 +744,10 @@ def sync_mrs(by_stack: dict[str, list[Outdated]]) -> None:
 
         branch = f"image-update/{stack}"
         title = mr_title(stack, items)
-        changed = push_bump_commit(base, headers, branch, rel_path, "".join(lines), title)
-
         existing = open_mrs.pop(stack, None)
+        changed = push_bump_commit(base, headers, branch, rel_path, "".join(lines), title,
+                                   reuse_branch=existing is not None)
+
         if existing:
             iid = existing["iid"]
             if changed:
@@ -738,6 +786,9 @@ def sync_mrs(by_stack: dict[str, list[Outdated]]) -> None:
     # it rather than leaving a stale MR around. The branch itself is
     # left in place; GitLab doesn't delete it on a manual close.
     for stack, mr in open_mrs.items():
+        if stack in unverified:
+            print(f"  kept MR !{mr['iid']} for {stack} (registry gave no tag list this run)")
+            continue
         resp = SESSION.put(
             f"{base}/merge_requests/{mr['iid']}",
             headers=headers,
@@ -749,14 +800,14 @@ def sync_mrs(by_stack: dict[str, list[Outdated]]) -> None:
 
 
 def main() -> None:
-    outdated = check_all()
+    outdated, unverified = check_all()
     mr_by_stack: dict[str, list[Outdated]] = {}
     issue_by_stack: dict[str, list[Outdated]] = {}
     for o in outdated:
         target = issue_by_stack if o.ref.pinned_by_digest else mr_by_stack
         target.setdefault(o.ref.stack, []).append(o)
-    sync_mrs(mr_by_stack)
-    sync_issues(issue_by_stack)
+    sync_mrs(mr_by_stack, unverified)
+    sync_issues(issue_by_stack, unverified)
 
 
 if __name__ == "__main__":

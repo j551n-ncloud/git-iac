@@ -1,7 +1,8 @@
 ---
 # Full apt upgrade of the [base] hosts, one host at a time:
 #
-#   1. Proxmox snapshot of the LXC (prefix "patch", newest 2 kept)
+#   1. Proxmox snapshot of the LXC (prefix "patch", newest 2 kept), unless
+#      the host sets proxmox_snapshot_skip (no snapshot possible there)
 #   2. apt full-upgrade; packages in apt_holds stay where they are
 #   3. reboot, only if the host asks for one (/var/run/reboot-required)
 #   4. wait until every container that ran before runs again, and every
@@ -25,12 +26,15 @@
   serial: 1
   max_fail_percentage: 0
   become: true
-  gather_facts: true
+  gather_facts: false   # tasks/require_root.yml gathers them after the sudo check
   vars:
     patch_snapshot: true
     patch_reboot: true
     patch_container_wait_retries: 30   # x 10s
   tasks:
+    - name: Hosts without sudo are skipped, not failed
+      ansible.builtin.import_tasks: tasks/require_root.yml
+
     # apt only.
     - name: Skip hosts that are not Debian
       when: ansible_facts.os_family != 'Debian'
@@ -53,13 +57,20 @@
         proxmox_snapshot_prefix: patch
         proxmox_snapshot_keep: 2
         proxmox_snapshot_reason: "Pre-patch snapshot taken by playbooks/patch.yml."
-      when: patch_snapshot | bool and not ansible_check_mode   # a dry run takes no snapshot
+      # proxmox_snapshot_skip (host_vars): guests Proxmox can't snapshot, for
+      # example a VM with passthrough disks or an LXC on directory storage.
+      # Their rollback is a backup, not a snapshot.
+      when:
+        - patch_snapshot | bool
+        - not ansible_check_mode   # a dry run takes no snapshot
+        - not (proxmox_snapshot_skip | default(false) | bool)
 
     - name: Record the containers running before the upgrade
       ansible.builtin.command: docker ps --format '{{ "{{" }}.Names{{ "}}" }}'
       register: containers_before
       changed_when: false
       failed_when: false
+      check_mode: false   # read-only, also in a dry run
 
     - name: Refresh the package lists
       ansible.builtin.apt:
@@ -69,6 +80,7 @@
       ansible.builtin.command: apt list --upgradable
       register: upgradable
       changed_when: false
+      check_mode: false   # read-only, so the dry run shows the real list
 
     - name: Show what will be upgraded
       ansible.builtin.debug:
@@ -98,6 +110,7 @@
       ansible.builtin.command: docker ps --format '{{ "{{" }}.Names{{ "}}" }}'
       register: containers_after
       changed_when: false
+      check_mode: false   # read-only
       until: containers_before.stdout_lines | difference(containers_after.stdout_lines) | length == 0
       retries: "{{ patch_container_wait_retries }}"
       delay: 10
@@ -107,6 +120,7 @@
       ansible.builtin.command: systemctl is-active {{ item }}
       register: service_state
       changed_when: false
+      check_mode: false   # read-only; otherwise a dry run waits 5 minutes for nothing
       until: service_state.stdout == 'active'
       retries: "{{ patch_container_wait_retries }}"
       delay: 10
@@ -116,7 +130,7 @@
       ansible.builtin.debug:
         msg: >-
           {{ inventory_hostname }}:
-          {{ (upgradable.stdout_lines | reject('match', '^Listing') | list | length) }} package(s) upgraded,
+          {{ (upgradable.stdout_lines | reject('match', '^Listing') | list | length) }} package(s) {{ 'would be upgraded (dry run)' if ansible_check_mode else 'upgraded' }},
           {{ 'rebooted' if (patch_reboot | bool and reboot_required.stat.exists)
              else ('REBOOT PENDING' if reboot_required.stat.exists else 'no reboot needed') }},
           {{ containers_before.stdout_lines | default([]) | length }} container(s) back up.

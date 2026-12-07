@@ -17,5 +17,8 @@
   hosts: backup_hosts
   become: true
   gather_facts: false
+  pre_tasks:
+    - name: Hosts without sudo are skipped, not failed
+      ansible.builtin.import_tasks: tasks/require_root.yml
   roles:
     - restic_backup

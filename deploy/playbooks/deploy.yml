@@ -22,7 +22,22 @@
     - name: Take a pre-deploy Proxmox snapshot
       ansible.builtin.include_role:
         name: proxmox_snapshot
-      when: snapshot_before_deploy | default(false) | bool
+      # No snapshot where Proxmox can't take one (proxmox_snapshot_skip in
+      # host_vars), and none when the stack filter matches nothing here.
+      when:
+        - snapshot_before_deploy | default(false) | bool
+        - not (proxmox_snapshot_skip | default(false) | bool)
+        - snapshot_stack_names | length > 0
+      vars:
+        snapshot_all_names: >-
+          {{ ((stacks | default([])) + (git_stacks | default([])))
+             | map(attribute='name') | list }}
+        snapshot_stack_names: >-
+          {{ (snapshot_all_names
+              if (stack_filter | default('') | length == 0)
+              else (snapshot_all_names | select('in', stack_filter.split(',')) | list))
+             | reject('in', (forbidden_stacks | default('')).split(','))
+             | list }}
 
 # Routine deploy/update run. No `become`, the deploy user is expected
 # to already own {{ deploy_root }} and belong to the docker group

@@ -69,8 +69,8 @@
     group: root
     mode: "0644"
     content: |
-      # Managed by infra roles/restic_backup (restic_backup_excludes)
-      {% for e in restic_backup_excludes %}
+      # Managed by infra roles/restic_backup (restic_backup_excludes, restic_backup_host_excludes)
+      {% for e in restic_backup_excludes + restic_backup_host_excludes %}
       {{ e }}
       {% endfor %}
 

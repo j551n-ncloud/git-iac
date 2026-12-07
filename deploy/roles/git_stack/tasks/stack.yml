@@ -75,11 +75,13 @@
     # `|| exit 0` on ls-files: in a repo where .env is correctly
     # untracked there is nothing to flag, which is the good case.
     - name: "{{ stack.name }} | Stop git tracking changes to the .env this role owns"
+      # `cd ... || exit 0` rather than `chdir:`: on a stack's very first
+      # deploy the checkout below has not happened yet, and chdir into a
+      # missing directory fails the task before git is ever asked.
       ansible.builtin.shell: |
+        cd {{ git_stack_path | quote }} 2>/dev/null || exit 0
         git ls-files --error-unmatch .env >/dev/null 2>&1 || exit 0
         git update-index --skip-worktree .env
-      args:
-        chdir: "{{ git_stack_path }}"
       changed_when: false
       when: stack.env_vault | default(false)
 
@@ -161,20 +163,23 @@
     # rather than trusting `docker compose up`'s exit code, and why it
     # shells out instead of using community.docker's info modules.
     #
-    # `ps -q` (not `-aq`) also handles this stack's one-shot service:
-    # vendored-lib-media downloads ~140MB of exercise media once and exits 0,
-    # and only `-aq` would list it. Checking a deliberately-exited
-    # container for "running" would fail every deploy.
+    # `ps -a`, not plain `ps`: without -a compose lists only running
+    # containers, so one that crashed and stayed down simply dropped out
+    # of the list and the stack passed on whatever was still up. A
+    # container that exited 0 is a finished one-shot (an init or
+    # migration job, like this stack's media download) and is fine; any other exit code, or dead or
+    # restarting, is not.
     - name: "{{ stack.name }} | Wait until containers are running and healthy"
       ansible.builtin.shell: |
         {% raw %}
-        ids=$(docker compose ps -q)
+        ids=$(docker compose ps -a -q)
         [ -n "$ids" ] || { echo "no containers in this project"; exit 1; }
         out=$(docker inspect \
-                --format '{{.Name}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' \
+                --format '{{.Name}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.State.ExitCode}}' \
                 $ids)
         echo "$out"
         echo "$out" | awk '{
+          if ($2 == "exited") { if ($4 != 0) bad = 1; next }
           if ($2 != "running")                        bad = 1
           if ($3 == "starting" || $3 == "unhealthy")  bad = 1
         } END { exit bad + 0 }'
