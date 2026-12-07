@@ -212,7 +212,8 @@ ansible-vault encrypt_string --vault-password-file .vault_pass.txt \
 - Recovery after the timeout, the passphrase slot, repeated runs without changes, and the refusal to format a disk that is not blank
 
 **Run each night in the private original since 2026-12-01, then copied here:**
-`backup.yml` on 7 hosts, and one restore test (Vaultwarden). The weekly prune has not run yet.
+`backup.yml` on 7 hosts, a restore test on all 7 hosts (2026-12-03), and the first weekly prune, clean on all 7 hosts (2026-12-06).
+The failure alert opens a GitLab issue, comments on a repeat failure and closes it on success.
 The copy here has not run against real storage.
 
 **Also tested:** LXC creation, snapshots, `patch.yml`, `dist_upgrade.yml`, `gitlab_runner`,

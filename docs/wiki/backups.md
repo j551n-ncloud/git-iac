@@ -193,6 +193,7 @@ Then restore the archive with `gitlab-backup restore BACKUP=restic` in the conta
 - No report arrives if the host is down or if the timer does not start.
 - No report arrives if GitLab is down.
 - The private original runs this role each night on 7 hosts since 2026-12-01.
-- One restore test was successful, for Vaultwarden. The other hosts are not tested.
-- The weekly deletion of old snapshots has not run yet.
+- A restore test was successful on all 7 hosts (2026-12-03).
+- The first weekly deletion of old snapshots ran without errors on all 7 hosts (2026-12-06).
+- A full recovery of Vaultwarden onto another machine was tested on 2026-12-06: login, export and import work.
 - This copy has not run against real storage.
