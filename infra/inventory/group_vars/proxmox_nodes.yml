@@ -6,3 +6,7 @@ proxmox_host_modules: [overlay, br_netfilter]
 proxmox_host_sysctl:
   net.bridge.bridge-nf-call-iptables: 1
   net.ipv4.ip_forward: 1
+
+# Package repos and the subscription popup (roles/proxmox_host/defaults).
+proxmox_host_no_subscription_repos: true
+proxmox_host_remove_nag: false
