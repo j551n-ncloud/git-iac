@@ -51,7 +51,8 @@ flowchart TD
     rep["updates_report.yml + snapshot_report.yml<br/>read-only; weekly issue in CI"]
   end
   base -.-> life
-  px["proxmox.yml<br/>the hypervisors: modules, sysctl"] -.-> prov
+  px["proxmox.yml<br/>the hypervisors: package repos,<br/>modules, sysctl, NFS mounts"] -.-> prov
+  nfs["nfs.yml<br/>NFS exports on [nfs_servers]"] -.-> px
 ```
 
 ## Files

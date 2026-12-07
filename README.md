@@ -72,7 +72,11 @@ flowchart LR
     ks["bin/kickstart<br/>doctor, create LXC or VM,<br/>bootstrap, base"]
     enc["tang.yml + luks.yml<br/>encrypted data disks"]
     life["patch.yml, dist_upgrade.yml<br/>snapshot first"]
+    px["proxmox.yml + nfs.yml<br/>node repos, NFS for LXCs"]
   end
+  nb["netboot/ (optional)<br/>PXE install of<br/>new Proxmox nodes"] -.->|installs| node["Proxmox node"]
+  px --> node
+  node -->|runs| host
   src["project source"] -->|commit| b["build/<br/>build, Trivy, push"]
   b -->|image:&lt;source SHA&gt;| reg["registry<br/>GitLab, zot or Harbor"]
   b -->|MR bumping the pin| d["deploy/<br/>compose stacks"]
@@ -134,6 +138,9 @@ infra/bin/kickstart <host> --check     # dry run, then without --check
 # 4. the runner, then stacks
 ansible-playbook infra/playbooks/runner.yml --limit <runner>
 ansible-playbook deploy/playbooks/deploy.yml --limit <host> -e stack_filter=<name>
+
+# 5. optional: a new Proxmox node over the network (see netboot/README.md)
+cd netboot && ansible-playbook playbooks/pve_install.yml -e node=<name>
 ```
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -177,6 +184,8 @@ See the [reference](docs/wiki/reference.md) for more examples and all settings.
 - [x] Compose example with a database
 - [x] Keep staging out of production runs (`managed:!staging` in the deploy jobs)
 - [ ] The doctor for VMs (it checks only LXCs)
+- [x] Proxmox VE install over the network (`netboot/`)
+- [x] NFS exports and NFS mounts for unprivileged LXCs
 - [x] Tests for the restic backup in CI (render, unit, end to end, shellcheck)
 - [ ] More tests in the pipelines ([#8](https://github.com/j551n-ncloud/git-iac/issues/8))
 
@@ -213,6 +222,7 @@ This project uses the MIT License. See [LICENSE](LICENSE).
 
 - [Best-README-Template](https://github.com/othneildrew/Best-README-Template)
 - [Proxmox-GitOps](https://github.com/stevius10/Proxmox-GitOps)
+- [community-scripts/ProxmoxVE](https://github.com/community-scripts/ProxmoxVE), source of the subscription popup removal in `infra/roles/proxmox_host`
 - [urbex](https://github.com/urbforge/urbex)
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>

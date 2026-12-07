@@ -111,6 +111,7 @@ See the [backup guide](../docs/wiki/backups.md).
 | `roles/host_bootstrap/defaults/main.yml` | `deploy_public_key` is a placeholder |
 | `ci-image/Dockerfile` | published to `ghcr.io/example-org/deploy-ci-image` |
 | `compose/*/` | the stacks themselves |
+| `inventory/host_vars/host-b.yml` | `vaultwarden_admin_enabled: false` keeps Vaultwarden's `/admin` page off. Set it to `true` for one deploy when you need the page, then set it back |
 
 The header of `.gitlab-ci.yml` explains the CI/CD variables:
 `ANSIBLE_VAULT_PASSWORD`, `SSH_PRIVATE_KEY`, `PROXMOX_*` and `GITLAB_API_TOKEN`.
