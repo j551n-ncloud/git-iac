@@ -290,10 +290,13 @@ detect-changes:
       # to connect. Passing both together, confirmed locally, starts
       # clean and fast with no warning at all.
       command: ["--tls=false"]
-  # Serialises every job that pushes to the registry. Two pushes landing
-  # close together, or a manual rebuild fired while the automatic job
-  # is mid-run, would otherwise race the same registry and the same
-  # reused workspace.
+  # Serialises the automatic builds: two pushes landing close together
+  # must finish in order, because open_deploy_mr.py writes whatever ref
+  # it gets and an older build finishing last would pin the older
+  # image. The manual `rebuild` overrides this with its own group
+  # (registry-rebuild), so one automatic and one manual build can run at
+  # the same time. That is only safe when each job has its own workspace
+  # and Docker daemon (a k3s pod with its own dind, for example).
   #
   # Deliberately NOT `interruptible: true`, which is the reflex here
   # and is wrong: detect-changes only ever diffs its own push range, so
@@ -457,6 +460,11 @@ build-and-push:
 rebuild:
   extends: .image_build
   stage: build
+  # Its own lock, not registry-build, so a manual rebuild does not queue
+  # behind automatic builds. Two manual rebuilds still run one at a time.
+  # Don't rebuild a submodule while an automatic build of a new commit of
+  # it runs: whichever finishes last sets the deploy MR's ref.
+  resource_group: registry-rebuild
   needs:
     - test
   variables:

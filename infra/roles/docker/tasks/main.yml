@@ -35,9 +35,12 @@
     - name: Stop here for this host
       ansible.builtin.meta: end_host
 
+# docker-buildx too: Debian's package owns
+# /usr/libexec/docker/cli-plugins/docker-buildx, so docker-buildx-plugin
+# fails to unpack and leaves Docker stopped.
 - name: Remove docker.io (docker_replace_docker_io)
   ansible.builtin.apt:
-    name: [docker.io, docker-compose]
+    name: [docker.io, docker-compose, docker-buildx]
     state: absent
   when: docker_io_state.stdout is match('^ii')
 

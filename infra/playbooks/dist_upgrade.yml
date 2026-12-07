@@ -20,17 +20,21 @@
 #   ansible-playbook playbooks/dist_upgrade.yml -e @.proxmox.json --limit app1 --check --diff
 #   ansible-playbook playbooks/dist_upgrade.yml -e @.proxmox.json --limit app1
 #
-# Rollback: Proxmox UI > the LXC > Snapshots > dist-<timestamp>.
+# Rollback: Proxmox UI > the LXC > Snapshots > dist-<timestamp>. Hosts with
+# proxmox_snapshot_skip get no snapshot: back them up (or dump their data) first.
 
 - name: Debian 12 -> 13
   hosts: base
   serial: 1
   max_fail_percentage: 0
   become: true
-  gather_facts: true
+  gather_facts: false   # tasks/require_root.yml gathers them after the sudo check
   vars:
     patch_container_wait_retries: 30
   tasks:
+    - name: Hosts without sudo are skipped, not failed
+      ansible.builtin.import_tasks: tasks/require_root.yml
+
     - name: Skip what this playbook should not touch
       when: >-
         ansible_facts.distribution != 'Debian'
@@ -55,7 +59,10 @@
         proxmox_snapshot_prefix: dist
         proxmox_snapshot_keep: 1
         proxmox_snapshot_reason: "Before Debian 13 upgrade (playbooks/dist_upgrade.yml)."
-      when: not ansible_check_mode   # a dry run takes no snapshot, so there is no task to wait for
+      # proxmox_snapshot_skip (host_vars): no snapshot possible on this guest
+      when:
+        - not ansible_check_mode   # a dry run takes no snapshot, so there is no task to wait for
+        - not (proxmox_snapshot_skip | default(false) | bool)
 
     - name: Record the containers running before
       ansible.builtin.command: docker ps --format '{{ "{{" }}.Names{{ "}}" }}'
@@ -113,6 +120,7 @@
       ansible.builtin.command: docker ps --format '{{ "{{" }}.Names{{ "}}" }}'
       register: containers_after
       changed_when: false
+      check_mode: false   # read-only; skipped in --check it never matches and burns 5 min of retries
       until: containers_before.stdout_lines | difference(containers_after.stdout_lines) | length == 0
       retries: "{{ patch_container_wait_retries }}"
       delay: 10

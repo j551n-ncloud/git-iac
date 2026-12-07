@@ -30,6 +30,9 @@ restic_backup_paths:
 restic_backup_excludes:
   - "**/.cache"
   - "**/GPUCache"
+# Per-host additions for data that no deploy stack ships a backup-exclude
+# for (git stacks, hand-made compose files). Set in host_vars.
+restic_backup_host_excludes: []
 
 # the deploy repo's stack directories: every <stack>/backup-pre.sh runs as
 # root before the backup (DB dumps into /DATA; a failure is reported, the

@@ -1,0 +1,24 @@
+---
+# Hosts whose deploy user has no sudo (deploy_user_sudo: false in host_vars)
+# can only be handled as root. In a normal run they are skipped with a hint
+# instead of failing the whole play. Run them on their own as root:
+#   --limit <host> -e ansible_user=root -e ansible_become=false --ask-pass
+#
+# Import it as the first task of a play with gather_facts: false; it
+# gathers the facts itself once the host is known to have root.
+- name: Skip hosts that need root
+  when:
+    - not (deploy_user_sudo | default(true) | bool)
+    - ansible_user != 'root'
+  block:
+    - name: Report the skip
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: deploy has no sudo here, skipped. Run it as root:
+          --limit {{ inventory_hostname }} -e ansible_user=root -e ansible_become=false --ask-pass
+
+    - name: Stop here for this host
+      ansible.builtin.meta: end_host
+
+- name: Gather facts
+  ansible.builtin.setup:

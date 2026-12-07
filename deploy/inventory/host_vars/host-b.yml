@@ -8,6 +8,10 @@ stacks:
     # to match; only the named volume (pinned in the compose file) has
     # to line up, and it does.
 
+# Vaultwarden's admin page (/admin) is off. Set true for one deploy to
+# render ADMIN_TOKEN into .env, then set it back (compose/vaultwarden/env.j2).
+vaultwarden_admin_enabled: false
+
 # Proxmox coordinates for the pre-deploy snapshot (roles/proxmox_snapshot).
 # Mirrors the comment in inventory/hosts.ini; kept as real vars because a
 # comment cannot be read by the role that needs it.

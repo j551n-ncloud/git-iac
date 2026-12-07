@@ -233,6 +233,24 @@ lint:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
+# Unit tests for the scripts under scripts/. check_image_updates.py opens
+# merge requests that merge themselves and then redeploy a stack, with
+# nobody reading them, so what it calls "newer", "minor" and "nothing to
+# do" is pinned down in tests/. No network, no vault, no SSH: safe on any
+# pipeline. Python, requests and PyYAML are already in the ci-image.
+unit-tests:
+  stage: validate
+  image: ghcr.io/example-org/deploy-ci-image:latest
+  tags:
+    - docker
+  script:
+    - python3 -m unittest discover -s tests -v
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
 # Validates every compose file in the repo actually parses. Runs in a
 # docker image purely for the compose binary - `docker compose config`
 # resolves and validates the file without contacting a daemon, so no

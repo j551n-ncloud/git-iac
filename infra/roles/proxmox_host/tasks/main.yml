@@ -8,8 +8,14 @@
     content: "{{ proxmox_host_modules | join('\n') }}\n"
     mode: "0644"
 
+# Built-in modules (br_netfilter in the PVE kernel) show up in neither lsmod
+# nor always /sys/module, only in modules.builtin. Checked first, so the task
+# stays idempotent.
 - name: Modules loaded now
-  ansible.builtin.shell: lsmod | grep -qw '^{{ item }}' || { modprobe {{ item }} && echo loaded; }
+  ansible.builtin.shell: >-
+    grep -q '/{{ item }}\.ko$' /lib/modules/$(uname -r)/modules.builtin
+    || test -d /sys/module/{{ item }}
+    || { modprobe {{ item }} && echo loaded; }
   loop: "{{ proxmox_host_modules }}"
   register: proxmox_modprobe
   changed_when: "'loaded' in proxmox_modprobe.stdout"

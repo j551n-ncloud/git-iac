@@ -15,6 +15,6 @@
   changed_when: false
   check_mode: false   # read-only, and the next task needs its output
 
-- name: Set accept-routes to {{ tailscale_accept_routes }}
+- name: Set accept-routes to {{ tailscale_accept_routes | default('(not managed)') }}
   ansible.builtin.command: tailscale set --accept-routes={{ tailscale_accept_routes | bool | lower }}
   when: (tailscale_prefs.stdout | from_json).RouteAll | bool != tailscale_accept_routes | bool
