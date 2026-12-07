@@ -1,6 +1,7 @@
 ---
 # Host prep on a Proxmox node: kernel modules and sysctls for privileged
-# k3s LXCs (they share the host kernel).
+# k3s LXCs (they share the host kernel), the package repos for a node
+# without a subscription, and optionally the subscription popup removal.
 
 - name: Modules loaded at boot
   ansible.builtin.copy:
@@ -27,3 +28,69 @@
 - name: Apply sysctls
   ansible.builtin.command: sysctl -q --system
   when: proxmox_sysctl.changed
+
+# Package repos: no-subscription on, enterprise off. The same deb822 files
+# a fresh PVE 9 install has, so a node set up by hand does not change.
+- name: Package repos for a node without a subscription
+  when:
+    - proxmox_host_no_subscription_repos | bool
+    - ansible_facts['distribution_major_version'] is version('13', '>=')
+  block:
+    - name: Proxmox no-subscription repo
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/proxmox.sources
+        content: |
+          Types: deb
+          URIs: http://download.proxmox.com/debian/pve
+          Suites: {{ ansible_facts['distribution_release'] }}
+          Components: pve-no-subscription
+          Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+        mode: "0644"
+
+    - name: Enterprise repos off
+      ansible.builtin.copy:
+        dest: "/etc/apt/sources.list.d/{{ item.file }}"
+        content: |
+          Types: deb
+          URIs: https://enterprise.proxmox.com/debian/{{ item.path }}
+          Suites: {{ ansible_facts['distribution_release'] }}
+          Components: {{ item.component }}
+          Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+          Enabled: false
+        mode: "0644"
+      loop:
+        - { file: pve-enterprise.sources, path: pve, component: pve-enterprise }
+        - { file: ceph.sources, path: ceph-squid, component: enterprise }
+      loop_control:
+        label: "{{ item.file }}"
+
+    # Pre-PVE 9 one-line files, replaced by the .sources above
+    - name: Old .list repo files out
+      ansible.builtin.file:
+        path: "/etc/apt/sources.list.d/{{ item }}"
+        state: absent
+      loop: [pve-enterprise.list, ceph.list, pve-no-subscription.list]
+
+# No-subscription popup off in the web and mobile UI. The apt hook runs the
+# script after every dpkg run, because updates bring the popup back.
+- name: Subscription popup removal
+  when: proxmox_host_remove_nag | bool
+  block:
+    - name: Subscription nag script
+      ansible.builtin.copy:
+        src: pve-remove-nag.sh
+        dest: /usr/local/bin/pve-remove-nag.sh
+        mode: "0755"
+
+    - name: Subscription nag apt hook
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/no-nag-script
+        content: |
+          // Managed by infra (roles/proxmox_host)
+          DPkg::Post-Invoke { "/usr/local/bin/pve-remove-nag.sh"; };
+        mode: "0644"
+
+    - name: Subscription nag removed now
+      ansible.builtin.command: /usr/local/bin/pve-remove-nag.sh
+      register: proxmox_nag
+      changed_when: "'Patching' in proxmox_nag.stdout"

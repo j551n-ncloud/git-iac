@@ -1,0 +1,10 @@
+---
+# Package repos as on a node without a subscription: pve-no-subscription on,
+# the enterprise repos (pve, ceph) off. Proxmox VE 9 (Debian 13) only, it
+# writes deb822 .sources files. Set false if you have a subscription.
+proxmox_host_no_subscription_repos: true
+
+# Remove the "No valid subscription" popup in the web and mobile UI
+# (files/pve-remove-nag.sh, run again by an apt hook after every update).
+# It patches files that Proxmox ships, so it is off by default.
+proxmox_host_remove_nag: false

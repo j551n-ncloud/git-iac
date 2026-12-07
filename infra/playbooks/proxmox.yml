@@ -1,5 +1,6 @@
 ---
-# Host prep on the Proxmox nodes (kernel modules and sysctls for k3s LXCs).
+# Host prep on the Proxmox nodes: kernel modules and sysctls for k3s LXCs,
+# package repos without a subscription, optional subscription popup removal.
 #   ansible-playbook playbooks/proxmox.yml --check --diff
 - name: Proxmox nodes
   hosts: proxmox_nodes
