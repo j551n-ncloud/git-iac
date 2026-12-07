@@ -1,0 +1,50 @@
+# The tests that need no host and no secret, on every pull request and on
+# main. The GitLab pipelines in build/, deploy/ and infra/ run the same tests.
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Python packages
+        run: python3 -m pip install --quiet requests pyyaml
+      - name: build unit tests
+        working-directory: build
+        run: python3 -m unittest discover -s tests -v
+      - name: deploy unit tests
+        working-directory: deploy
+        run: if [ -d tests ]; then python3 -m unittest discover -s tests -v; else echo "no tests in deploy/ yet"; fi
+
+  # Runs as root in a throwaway container: the restic scripts use fixed
+  # paths in /etc, see infra/tests/.
+  infra:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Packages
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ansible-core restic shellcheck python3 >/dev/null
+          restic version && shellcheck --version | sed -n 2p
+      - name: restic templates, unit tests, end-to-end, shellcheck
+        working-directory: infra
+        run: |
+          ansible-playbook -i ci-test, -c local tests/render_restic.yml
+          python3 -m unittest discover -s tests -v
+          bash tests/restic_e2e.sh
+          shellcheck -e SC1091 /tmp/restic-ci/rendered/restic-backup.sh scripts/*.sh bin/kickstart tests/*.sh

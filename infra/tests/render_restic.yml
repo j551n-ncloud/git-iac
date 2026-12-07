@@ -1,0 +1,32 @@
+---
+# Renders the restic_backup templates for CI, with test paths and no
+# secrets. The test hostname is "ci-test" (-i ci-test,).
+#
+#   ansible-playbook -i ci-test, -c local tests/render_restic.yml
+#
+# Output: $RENDER_DIR (default /tmp/restic-ci/rendered). The scripts read
+# /tmp/restic-ci/DATA, so tests/restic_e2e.sh and tests/test_restic_scripts.py
+# use the same paths.
+
+- name: Render the restic_backup templates
+  hosts: all
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../roles/restic_backup/defaults/main.yml
+    - restic_test_vars.yml
+  vars:
+    render_dir: "{{ lookup('env', 'RENDER_DIR') | default('/tmp/restic-ci/rendered', true) }}"
+  tasks:
+    - name: Output directory
+      ansible.builtin.file:
+        path: "{{ render_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Render every template
+      ansible.builtin.template:
+        src: "{{ item }}"
+        dest: "{{ render_dir }}/{{ item | basename | regex_replace('\\.j2$', '') }}"
+        mode: "0755"
+      loop: "{{ query('fileglob', '../roles/restic_backup/templates/*.j2') }}"

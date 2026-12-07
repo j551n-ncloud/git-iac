@@ -1,0 +1,8 @@
+---
+# Test values for tests/render_restic.yml. Loaded after the role defaults,
+# so these win (play vars would lose against vars_files).
+restic_backup_paths: [/tmp/restic-ci/DATA]
+restic_backup_sqlite_dir: /tmp/restic-ci/DATA/.sqlite-dumps
+restic_backup_stack_dir: /tmp/restic-ci/stacks
+restic_backup_hook_timeout: 60
+restic_backup_check_subset: "100%"

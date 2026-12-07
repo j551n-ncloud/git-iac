@@ -216,6 +216,10 @@ ansible-vault encrypt_string --vault-password-file .vault_pass.txt \
 The failure alert opens a GitLab issue, comments on a repeat failure and closes it on success.
 The copy here has not run against real storage.
 
+**Run in CI on every pull request** (`infra/tests`, the `test` job and `.github/workflows/tests.yml`):
+the restic templates rendered, unit tests for `restic-sqlite-dump` and `restic-backup-notify`,
+backup, restore, a failed hook, retention and the read check against a local restic repository, and shellcheck.
+
 **Also tested:** LXC creation, snapshots, `patch.yml`, `dist_upgrade.yml`, `gitlab_runner`,
 `k3s.yml`, the Helm values, `roles/zot`, `registry.yml`, `k3s_embedded_registry`,
 `k3s_registry_mirrors` and `k3s_registry_configs`.
