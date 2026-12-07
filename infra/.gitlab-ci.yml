@@ -38,6 +38,53 @@ lint:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
+# Tests that need no host and no secret: the restic templates rendered,
+# unit tests for restic-sqlite-dump and restic-backup-notify, backup,
+# restore, retention and check against a temporary local restic repository,
+# and shellcheck. Runs as root in the job container, see tests/. SC1091:
+# the scripts source /etc/restic/env, which exists only on a host.
+test:
+  extends: .ansible_base
+  stage: validate
+  before_script:
+    - !reference [.ansible_base, before_script]
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends restic shellcheck >/dev/null
+    - restic version && shellcheck --version | sed -n 2p
+  script:
+    - ansible-playbook -i ci-test, -c local tests/render_restic.yml
+    - python3 -m unittest discover -s tests -v
+    - bash tests/restic_e2e.sh
+    - shellcheck -e SC1091 /tmp/restic-ci/rendered/restic-backup.sh scripts/*.sh bin/kickstart tests/*.sh
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+# Secrets in commits: the commits of a merge request, the whole history on
+# main. Ignored files (.proxmox.json, .vault_pass.txt) are not in the clone.
+gitleaks:
+  stage: validate
+  image:
+    name: ghcr.io/gitleaks/gitleaks:v8.30.1
+    entrypoint: [""]
+  tags:
+    - docker
+  variables:
+    GIT_DEPTH: 0
+  script:
+    - |
+      if [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ]; then
+        gitleaks git --redact --no-banner --log-opts="$CI_MERGE_REQUEST_DIFF_BASE_SHA..$CI_COMMIT_SHA" .
+      else
+        gitleaks git --redact --no-banner .
+      fi
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
 # Read-only. Pending apt updates, security count and reboot flag per
 # [base] host, kept in ONE issue (label host-updates) that closes itself
 # once everything is current. Runs as the deploy user without sudo.
