@@ -22,3 +22,24 @@
 # Units patch.yml waits for after an upgrade.
 # patch_services:
 #   - tailscaled
+
+# NFS exports on a host in [nfs_servers] (playbooks/nfs.yml, see
+# roles/nfs_export/defaults for the format).
+# nfs_exports:
+#   - name: media
+#     path: /srv/media
+#     clients:
+#       - host: 192.168.1.11
+#         options: ro,root_squash,all_squash,no_subtree_check,sec=sys
+
+# On a Proxmox node: NFS mounts that get bound into unprivileged LXCs
+# (playbooks/proxmox.yml). Bind one into the LXC as root with
+# pct set <vmid> -mp0 /mnt/media,mp=/media,ro=1
+# proxmox_host_nfs_mounts:
+#   - path: /mnt/media
+#     src: 192.168.1.20:/srv/media
+#     opts: ro,hard,noatime,rsize=1048576,_netdev,nofail,x-systemd.before=pve-guests.service
+
+# No snapshot before patch, dist_upgrade and deploy, for guests Proxmox
+# cannot snapshot (a VM with passthrough disks, an LXC on dir storage).
+# proxmox_snapshot_skip: true

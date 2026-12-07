@@ -1,0 +1,21 @@
+---
+- name: NFS server package
+  ansible.builtin.apt:
+    name: nfs-kernel-server
+    state: present
+
+- name: Export files
+  ansible.builtin.template:
+    src: exports.j2
+    dest: "/etc/exports.d/{{ item.name }}.exports"
+    mode: "0644"
+  loop: "{{ nfs_exports }}"
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Re-export
+
+- name: NFS server enabled and running
+  ansible.builtin.systemd_service:
+    name: nfs-server
+    state: started
+    enabled: true

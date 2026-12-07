@@ -1,0 +1,16 @@
+---
+# NFS exports (roles/nfs_export) on the hosts in [nfs_servers] that serve
+# data to others. The client side, an fstab mount on a Proxmox node that
+# is bound into an LXC, is in roles/proxmox_host (proxmox_host_nfs_mounts),
+# because unprivileged LXCs cannot mount NFS themselves. Run this one first.
+#
+#   ansible-playbook playbooks/nfs.yml --check --diff
+#   ansible-playbook playbooks/proxmox.yml --limit pve1 --check --diff
+#
+# The bind mount into the LXC is not managed here. Set it once as root:
+#   pct set <vmid> -mp0 /mnt/media,mp=/media,ro=1
+- name: NFS exports
+  hosts: nfs_servers
+  become: true
+  roles:
+    - nfs_export

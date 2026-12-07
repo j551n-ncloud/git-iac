@@ -1,7 +1,8 @@
 ---
 # Host prep on a Proxmox node: kernel modules and sysctls for privileged
-# k3s LXCs (they share the host kernel), the package repos for a node
-# without a subscription, and optionally the subscription popup removal.
+# k3s LXCs (they share the host kernel), NFS mounts for LXCs, the package
+# repos for a node without a subscription, and optionally the subscription
+# popup removal.
 
 - name: Modules loaded at boot
   ansible.builtin.copy:
@@ -100,3 +101,22 @@
       ansible.builtin.command: /usr/local/bin/pve-remove-nag.sh
       register: proxmox_nag
       changed_when: "'Patching' in proxmox_nag.stdout"
+# NFS mounts that get bound into LXCs (unprivileged LXCs can't mount NFS).
+# x-systemd.before=pve-guests.service mounts them before guests start on
+# boot; nofail keeps the node booting when the NFS server is down.
+- name: NFS client package
+  ansible.builtin.apt:
+    name: nfs-common
+    state: present
+  when: proxmox_host_nfs_mounts | default([]) | length > 0
+
+- name: NFS mounts
+  ansible.posix.mount:
+    path: "{{ item.path }}"
+    src: "{{ item.src }}"
+    fstype: nfs4
+    opts: "{{ item.opts }}"
+    state: mounted
+  loop: "{{ proxmox_host_nfs_mounts | default([]) }}"
+  loop_control:
+    label: "{{ item.path }}"
