@@ -461,6 +461,17 @@ first. Details in [`infra/README.md`](../infra/README.md#how-deploy-reads-this-i
 | `ansible-playbook playbooks/dist_upgrade.yml -e @.proxmox.json --limit <host>` | Debian 12 to 13, snapshot first (`dist-*`), skips hosts with `apt_holds` |
 | `ansible-playbook playbooks/updates_report.yml` | read-only: pending updates, security count, reboot flag per host, into `host_updates.json` |
 | `ansible-playbook playbooks/snapshot_report.yml -e @.proxmox.json` | read-only: all snapshots, who made them, which get pruned |
+| `ansible-playbook playbooks/proxmox.yml --check --diff` | the Proxmox nodes themselves, as root: package repos, the optional subscription popup removal, NFS mounts for LXCs, and the k3s preparation (section 9) |
+
+A guest that Proxmox cannot snapshot (a VM with passthrough disks, an LXC
+on directory storage) needs `proxmox_snapshot_skip: true` in its host_vars.
+`patch.yml`, `dist_upgrade.yml` and the deploy then skip the snapshot.
+Make a backup of such a guest before you patch it.
+
+CAUTION: `proxmox.yml` changes the apt repos on PVE 9 nodes. It turns on
+`pve-no-subscription` and turns off the enterprise repos. If you have a
+subscription, set `proxmox_host_no_subscription_repos: false` in
+`inventory/group_vars/proxmox_nodes.yml` before the first run.
 
 `.gitlab-ci.yml` runs `updates_report.yml` on a schedule (CI/CD > Schedules,
 variable `SCHEDULE_TASK=check-host-updates`, for example `0 7 * * 1`) and
@@ -479,7 +490,8 @@ Helm. One runner LXC (section 4) is simpler and enough for most homelabs.
 
 1. Uncomment `k3s1` to `k3s3` in `inventory/03-platform` (one per node, so
    the etcd quorum survives one node down; 2 cores and 8 GB each by default).
-2. Prepare the hypervisors once (modules `overlay`, `br_netfilter`, sysctls):
+2. Prepare the hypervisors once (modules `overlay`, `br_netfilter`, sysctls).
+   This also sets the package repos, see the CAUTION in section 8:
 
    ```
    ansible-playbook playbooks/proxmox.yml --check --diff
