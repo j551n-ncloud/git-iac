@@ -1,0 +1,31 @@
+# managed by netboot (playbooks/pve_install.yml), node {{ netboot_node.name }}
+{% set a = netboot_answer_defaults %}
+[global]
+keyboard = "{{ a.keyboard }}"
+country = "{{ a.country }}"
+fqdn = "{{ netboot_node.name }}.{{ a.domain }}"
+mailto = "{{ netboot_mailto }}"
+timezone = "{{ a.timezone }}"
+root-password-hashed = "{{ netboot_root_password_hash }}"
+root-ssh-keys = [
+{% for k in netboot_root_ssh_keys %}
+    "{{ k }}",
+{% endfor %}
+]
+reboot-on-error = false
+
+[network]
+source = "from-answer"
+cidr = "{{ netboot_node.cidr }}"
+gateway = "{{ a.gateway }}"
+dns = "{{ a.dns }}"
+{% for k, v in (netboot_node.nic_filter | default(a.nic_filter)).items() %}
+filter.{{ k }} = "{{ v }}"
+{% endfor %}
+
+[disk-setup]
+filesystem = "{{ netboot_node.filesystem | default(a.filesystem) }}"
+filter-match = "{{ netboot_node.disk_filter_match | default(a.disk_filter_match) }}"
+{% for k, v in (netboot_node.disk_filter | default(a.disk_filter)).items() %}
+filter.{{ k }} = "{{ v }}"
+{% endfor %}

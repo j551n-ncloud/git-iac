@@ -1,0 +1,27 @@
+# managed by netboot (roles/netboot)
+server {
+    listen {{ netboot_port }};
+    root {{ netboot_web_root }};
+
+    # The Proxmox installer POSTs its system info and expects the answer
+    # back. Only present while playbooks/pve_install.yml publishes one; its
+    # own log is how the playbook sees that the installer fetched it.
+    location = /pve/answer.toml {
+        error_page 405 =200 $uri;
+        access_log /var/log/nginx/pve-answer.log;
+    }
+
+    # Menu and install scripts need the login (boot.ipxe asks for it).
+    # Install scripts are only present while published.
+    location = /pve/menu.ipxe {
+        auth_basic "netboot";
+        auth_basic_user_file /etc/nginx/netboot.htpasswd;
+    }
+    location /pve/install/ {
+        auth_basic "netboot";
+        auth_basic_user_file /etc/nginx/netboot.htpasswd;
+    }
+
+    location /pve/ { autoindex off; }
+    location / { return 404; }
+}

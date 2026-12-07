@@ -1,0 +1,126 @@
+---
+# Netboot server. dnsmasq runs as proxy-DHCP next to the router's
+# DHCP (many routers can't send PXE options), hands PXE firmware an
+# iPXE binary over TFTP, and hands iPXE the menu over HTTP. Installing a
+# node is a separate, manual step: playbooks/pve_install.yml.
+
+- name: Packages
+  ansible.builtin.apt:
+    name: [dnsmasq, nginx, ipxe, memtest86+, xorriso, squashfs-tools, cpio, zstd, kmod, openssl]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: proxmox-auto-install-assistant .deb
+  ansible.builtin.get_url:
+    url: "{{ netboot_assistant_url }}"
+    dest: "/var/cache/apt/archives/proxmox-auto-install-assistant_{{ netboot_assistant_version }}_amd64.deb"
+    checksum: "sha256:{{ netboot_assistant_sha256 }}"
+    mode: "0644"
+
+- name: proxmox-auto-install-assistant {{ netboot_assistant_version }}
+  ansible.builtin.apt:
+    deb: "/var/cache/apt/archives/proxmox-auto-install-assistant_{{ netboot_assistant_version }}_amd64.deb"
+  ignore_errors: "{{ ansible_check_mode }}"   # --check: the .deb was never downloaded
+
+- name: Directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ netboot_tftp_root }}"
+    - "{{ netboot_pve_dir }}"
+    - "{{ netboot_pve_dir }}/install"
+    - "{{ netboot_pve_dir }}/tools"
+    - /usr/local/lib/netboot
+
+# iPXE from Debian. snponly.efi uses the firmware's own NIC driver, which
+# works on more UEFI boards than iPXE's built-in drivers.
+- name: iPXE binaries in the TFTP root
+  ansible.builtin.copy:
+    src: "/usr/lib/ipxe/{{ item }}"
+    dest: "{{ netboot_tftp_root }}/{{ item }}"
+    remote_src: true
+    mode: "0644"
+  loop: [undionly.kpxe, snponly.efi]
+  ignore_errors: "{{ ansible_check_mode }}"   # --check: ipxe not installed yet
+
+# memtest86+ from Debian, EFI and BIOS builds, served over HTTP
+- name: memtest86+ binaries
+  ansible.builtin.copy:
+    src: "/boot/{{ item }}"
+    dest: "{{ netboot_pve_dir }}/tools/{{ item }}"
+    remote_src: true
+    mode: "0644"
+  loop: [memtest86+x64.efi, memtest86+x64.bin]
+  ignore_errors: "{{ ansible_check_mode }}"   # --check: memtest86+ not installed yet
+
+# Rescue entry in the menu. Only downloaded when missing.
+- name: netboot.xyz binaries
+  ansible.builtin.get_url:
+    url: "https://boot.netboot.xyz/ipxe/{{ item }}"
+    dest: "{{ netboot_tftp_root }}/{{ item }}"
+    mode: "0644"
+    force: false
+  loop: [netboot.xyz.efi, netboot.xyz.kpxe]
+
+- name: dnsmasq proxy-DHCP and TFTP
+  ansible.builtin.template:
+    src: dnsmasq-pxe.conf.j2
+    dest: /etc/dnsmasq.d/pxe.conf
+    mode: "0644"
+  notify: Restart dnsmasq
+
+- name: Login hash (deterministic salt, so the file only changes with the password)
+  ansible.builtin.command:
+    cmd: "openssl passwd -6 -salt {{ (netboot_password | hash('sha256'))[:16] }} -stdin"
+    stdin: "{{ netboot_password }}"
+  register: netboot_hash
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: nginx login file
+  ansible.builtin.copy:
+    dest: /etc/nginx/netboot.htpasswd
+    content: "{{ netboot_user }}:{{ netboot_hash.stdout }}\n"
+    owner: root
+    group: www-data
+    mode: "0640"
+  no_log: true
+
+- name: nginx site
+  ansible.builtin.template:
+    src: nginx-netboot.j2
+    dest: /etc/nginx/sites-available/pve
+    mode: "0644"
+  notify: Reload nginx
+
+- name: nginx site enabled
+  ansible.builtin.file:
+    src: /etc/nginx/sites-available/pve
+    dest: /etc/nginx/sites-enabled/pve
+    state: link
+  notify: Reload nginx
+
+- name: Start script and menu
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ netboot_pve_dir }}/{{ item }}"
+    mode: "0644"
+  loop: [boot.ipxe, menu.ipxe]
+
+- name: Services enabled
+  ansible.builtin.service:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+  loop: [dnsmasq, nginx]
+
+# config changes go live before the long ISO build, even if the build fails
+- name: Apply config changes now
+  ansible.builtin.meta: flush_handlers
+
+- name: Proxmox ISO and initrd
+  ansible.builtin.include_tasks: iso.yml

@@ -1,0 +1,62 @@
+---
+# Netboot server: dnsmasq proxy-DHCP, own iPXE menu, Proxmox auto-install.
+# Host-specific values (nodes, keys) are in host_vars/netboot1/.
+
+netboot_ip: "{{ ansible_host }}"
+netboot_port: 8080
+netboot_base_url: "http://{{ netboot_ip }}:{{ netboot_port }}"
+netboot_proxy_subnet: 192.168.1.0      # dnsmasq answers PXE requests here, never hands out addresses
+netboot_tftp_root: /srv/tftp
+netboot_web_root: /srv                 # nginx root, files under /srv/pve
+netboot_pve_dir: /srv/pve
+
+# Login in front of the install entries (nginx basic auth on /pve/install/).
+netboot_user: "{{ vault_netboot_user }}"
+netboot_password: "{{ vault_netboot_password }}"
+
+# Proxmox ISO, pinned. A new version: change both lines, run playbooks/netboot.yml,
+# test-install a VM. Checksums: https://enterprise.proxmox.com/iso/SHA256SUMS
+netboot_pve_iso_version: "9.3-1"
+netboot_pve_iso_sha256: cc4fc97b9ac3a5712ad5b665195753571923a18e11f5c2ebb113fdc29a50bd36
+netboot_pve_iso_url: "https://enterprise.proxmox.com/iso/proxmox-ve_{{ netboot_pve_iso_version }}.iso"
+
+# proxmox-auto-install-assistant (prepare-iso, validate-answer). Not in Debian,
+# installed as a single .deb from the Proxmox repo.
+netboot_assistant_version: 9.2.9
+netboot_assistant_sha256: ceb1a220ec03d5287f2826fffaa963543bec830fbccaa2eafd0a5d4304de5b75
+netboot_assistant_url: "http://download.proxmox.com/debian/pve/dists/trixie/pve-no-subscription/binary-amd64/proxmox-auto-install-assistant_{{ netboot_assistant_version }}_amd64.deb"
+
+# NIC drivers added to the installer initrd so it can download the ISO.
+# Dependencies are resolved from the ISO's modules.dep.
+#   tg3: Broadcom BCM5720 (HPE ML30 Gen10), virtio_net: test VMs
+netboot_nic_modules: [e1000e, igb, igc, r8169, tg3, virtio_net]
+
+# The installer fetches its answer from here. Published only by playbooks/pve_install.yml.
+netboot_answer_url: "{{ netboot_base_url }}/pve/answer.toml"
+
+# Defaults for every answer file, a node in netboot_pve_nodes can override
+# nic_filter and disk_filter.
+netboot_answer_defaults:
+  keyboard: de
+  country: de
+  timezone: Europe/Berlin
+  domain: example.com
+  gateway: 192.168.1.1
+  dns: 192.168.1.1
+  filesystem: ext4
+  # wired NIC only, never Wi-Fi
+  nic_filter:
+    ID_NET_NAME: "en*"
+  # internal SATA or NVMe disk only, never a USB stick
+  disk_filter_match: any
+  disk_filter:
+    ID_PATH: "*-ata-*"
+    DEVNAME: "/dev/nvme*"
+
+netboot_pve_nodes: []
+netboot_root_ssh_keys: []
+netboot_root_password_hash: "{{ vault_pve_root_password_hash }}"
+netboot_mailto: root@localhost
+
+# How long pve_install.yml keeps an answer published, waiting for the installer.
+netboot_publish_timeout: 3600

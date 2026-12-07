@@ -1,0 +1,9 @@
+---
+- name: Restart dnsmasq
+  ansible.builtin.service:
+    name: dnsmasq
+    state: restarted
+
+# nginx -t first, so a broken site never takes nginx down
+- name: Reload nginx
+  ansible.builtin.shell: nginx -t -q && systemctl reload nginx

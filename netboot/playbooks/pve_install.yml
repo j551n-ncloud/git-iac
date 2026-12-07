@@ -1,0 +1,19 @@
+---
+# Publishes the answer file for ONE Proxmox node, waits until the installer
+# has fetched it, then removes it again. While nothing is published, every
+# install entry in the netboot menu answers 404 and nothing can be wiped.
+#
+#   ansible-playbook playbooks/pve_install.yml -e node=<name>
+#
+# Then boot the machine from the network, pick <name> in the menu, log in,
+# press y. The node must be in netboot_pve_nodes (inventory/host_vars/netboot1/main.yml).
+# After the install: add it to the infra repo inventory/05-proxmox, run infra's playbooks/proxmox.yml,
+# apt full-upgrade, then `pvecm add 192.168.1.2` on the node while it is empty.
+- name: Publish a Proxmox answer file
+  hosts: netboot
+  gather_facts: false
+  tasks:
+    - name: Publish, wait, unpublish
+      ansible.builtin.include_role:
+        name: netboot
+        tasks_from: publish

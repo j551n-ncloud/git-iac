@@ -1,0 +1,23 @@
+---
+# The netboot server is a plain Debian LXC that infra's bootstrap does not
+# need to touch, so netboot connects as root.
+ansible_user: root
+
+# Mail address for the root user of new nodes (answer.toml).
+# netboot_mailto: admin@example.com
+
+# Root logins on a fresh node. After `pvecm add`, the node uses the
+# cluster-wide /etc/pve/priv/authorized_keys anyway.
+netboot_root_ssh_keys:
+  - "ssh-ed25519 AAAA...REPLACE_ME admin@example"
+
+# Nodes that can be installed over the network. Each gets a menu entry; the
+# entry only works while playbooks/pve_install.yml -e node=<name> runs.
+# label: a few words only, the menu cuts entries at about 60 characters.
+# Optional per node: nic_filter, disk_filter, disk_filter_match, filesystem
+# (defaults in roles/netboot/defaults/main.yml: wired NIC, internal SATA/NVMe).
+# netboot_pve_nodes:
+#   - { name: pve4, cidr: 192.168.1.5/24, label: fourth node }
+# Test install (README, "Test VM"): add `- { name: pve-test, cidr:
+# 192.168.1.198/24, label: test VM }` for the test, remove it afterwards.
+netboot_pve_nodes: []
