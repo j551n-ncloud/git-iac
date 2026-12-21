@@ -134,6 +134,7 @@ luks_devices:
     mountpoint: /mnt/data1
     tang_url: http://<tang host>
     tang_thp: <thumbprint>     # optional pin, printed by playbooks/tang.yml
+    discard: true              # optional: TRIM through LUKS (SSD, thin pool)
 ```
 
 CAUTION: Set `luks_format: true` only for the first run on a blank disk. Formatting deletes all data.
@@ -142,6 +143,69 @@ The volume unlocks through Tang when the network is available (`_netdev`, `clevi
 Without Tang, the VM starts (`nofail`) and the volume stays locked.
 If Tang returns within `luks_unlock_timeout` (120 s), the volume unlocks automatically.
 After that time, run `playbooks/luks.yml --skip-tags luks_format` to unlock and mount it.
+
+More behavior of the role:
+
+- crypttab sets `tries=10`. With several disks, systemd tries the key of one disk on the next, and each wrong try counts.
+- Docker starts only after the LUKS mount points are mounted (`RequiresMountsFor` drop-in).
+  Without this, a container can write into the empty directory on the system disk.
+- With `discard: true`, crypttab gets `discard` and the open volume gets `cryptsetup refresh --allow-discards`.
+
+### Move to a new Tang
+
+Use this to move the Tang server, for example to another host.
+The old binding stays until the new one is proven. Nothing here reboots a host
+or closes a disk.
+
+Terms:
+
+| Term | Meaning |
+|------|---------|
+| Slot | One LUKS key slot. Slot 0 is the passphrase. Clevis slots hold a Tang binding. |
+| Binding | A Clevis slot that unlocks the disk through one Tang URL. |
+| Prove | Get the key of one slot from its Tang and test it with `cryptsetup open --test-passphrase`. The disk stays open. The key is never shown or stored. |
+
+CAUTION: Remove the old binding only after the prove step passed. After the
+removal, only the new Tang and the passphrase unlock the disk.
+
+1. Add the new Tang to every device in host_vars. `tang_url` stays the old Tang.
+
+   ```yaml
+   tang_new_url: https://tang.example.com
+   tang_new_thp: ""     # empty: the new Tang is not bound yet
+   ```
+
+2. Get the thumbprint of the new Tang from the Tang host. Put it in `tang_new_thp`.
+3. Bind the new Tang. The old binding stays.
+   `ansible-playbook playbooks/luks.yml --limit <host> --skip-tags luks_format --vault-password-file .vault_pass.txt`
+4. Prove each new slot.
+   `... -e luks_tang_verify=true`
+5. Test a real boot unlock with the old Tang switched off. Keep the passphrase ready.
+6. Remove the old binding. This is the only step that deletes a slot.
+   `... -e luks_tang_remove_old=true`
+7. Edit host_vars. Put the new values into `tang_url` and `tang_thp`. Delete `tang_new_url` and `tang_new_thp`.
+
+Rules the role follows:
+
+- It never binds a Tang without a pin in a move (`tang_new_thp` is required).
+- It never removes a slot of any other URL than `tang_url`.
+- It refuses to remove when the new slot does not unlock or the passphrase fails.
+- `clevis luks unbind` refuses a slot without a Clevis token, so slot 0 is safe.
+- Step 6 without step 7 binds nothing again. A normal run after step 6 and before step 7 would bind the old Tang again, so do step 7 at once.
+
+HTTPS needs working DNS and the CA certificates at unlock time. Clevis calls
+`curl -sfg`, which uses the system CA store, and the VM clock must be right.
+
+If the Tang is down at boot, the host still boots (`nofail`). `clevis-luks-askpass`
+retries until `luks_unlock_timeout` (120 s), then `systemd-cryptsetup` gives up.
+The mount and Docker then wait without a timeout. They start by themselves once
+the device appears. To unlock by hand, run `sudo systemctl restart
+systemd-cryptsetup@<name>` when Tang is back, or `sudo cryptsetup open <device>
+<name>` with the passphrase from the vault (`vault_luks_passphrase`).
+
+Test without a host: `bash tests/luks_tang_e2e.sh` runs the role logic against stub
+`clevis` and `cryptsetup` commands. It tests the order and the refusals. It does
+not test a real Tang or a real LUKS device.
 
 ## Why it is split from deploy
 

@@ -41,10 +41,11 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends ansible-core restic shellcheck python3 >/dev/null
           restic version && shellcheck --version | sed -n 2p
-      - name: restic templates, unit tests, end-to-end, shellcheck
+      - name: restic templates, unit tests, end-to-end (restic, Tang move), shellcheck
         working-directory: infra
         run: |
           ansible-playbook -i ci-test, -c local tests/render_restic.yml
           python3 -m unittest discover -s tests -v
           bash tests/restic_e2e.sh
+          bash tests/luks_tang_e2e.sh
           shellcheck -e SC1091 /tmp/restic-ci/rendered/restic-backup.sh scripts/*.sh bin/kickstart tests/*.sh

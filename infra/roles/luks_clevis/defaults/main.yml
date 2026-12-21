@@ -7,8 +7,12 @@
 #     name: data1                    # /dev/mapper/data1
 #     fs: ext4
 #     mountpoint: /mnt/data1
+#     discard: true                # optional, TRIM through LUKS (SSD, thin pool)
 #     tang_url: http://<tang host>
 #     tang_thp: <thumbprint>         # optional, pins the Tang key (tang role prints it)
+#     # Move to a new Tang, see tasks/tang.yml and README. tang_url is then the old Tang.
+#     tang_new_url: https://<new tang>
+#     tang_new_thp: <thumbprint>     # empty: the new Tang is not bound yet
 luks_devices: []
 
 # Formatting a device needs this AND a device without any signature
@@ -22,3 +26,10 @@ luks_passphrase: "{{ vault_luks_passphrase | default('') }}"
 # Seconds systemd-cryptsetup waits for Clevis before giving up on a volume.
 # nofail keeps the boot going either way.
 luks_unlock_timeout: 120
+
+# Move to a new Tang (tang_new_url in luks_devices). Both are off by default.
+# luks_tang_verify: prove that each slot of the new Tang unlocks alone.
+# luks_tang_remove_old: verify, then remove the old binding (tang_url).
+# Pass them with -e on the command line, never in host_vars.
+luks_tang_verify: false
+luks_tang_remove_old: false

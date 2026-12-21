@@ -3,6 +3,7 @@
 # all and only with luks_format: true (tag luks_format). An existing LUKS
 # device only gets its Tang binding, crypttab, fstab and mount checked.
 # Anything else fails. The passphrase only ever goes through stdin.
+# Tang bindings, the move to a new Tang and the removal of the old one: tang.yml.
 
 - name: "{{ luks.name }} | Device exists"
   ansible.builtin.stat:
@@ -79,34 +80,24 @@
     that: luks_is_luks
     fail_msg: "{{ luks.device }} is still blank (format skipped with --skip-tags luks_format?)."
 
-- name: "{{ luks.name }} | Clevis bindings"
-  ansible.builtin.command: clevis luks list -d {{ luks.device }}
-  register: luks_bindings
-  changed_when: false
-  failed_when: false
-
-- name: "{{ luks.name }} | Bind to Tang"
-  ansible.builtin.command:
-    # -y trusts Tang's key unpinned; with tang_thp the pin decides instead.
-    argv: >-
-      {{ ['clevis', 'luks', 'bind'] + ([] if luks.tang_thp is defined else ['-y'])
-         + ['-k', '-', '-d', luks.device, 'tang',
-            {'url': luks.tang_url} | combine({'thp': luks.tang_thp} if luks.tang_thp is defined else {}) | to_json] }}
-    stdin: "{{ luks_passphrase }}"
-    stdin_add_newline: false
-  when: luks.tang_url not in luks_bindings.stdout
-  no_log: true
+# Tang bindings: bind, and on request prove and remove (tang.yml).
+- name: "{{ luks.name }} | Tang bindings"
+  ansible.builtin.include_tasks: tang.yml
 
 - name: "{{ luks.name }} | LUKS UUID"
   ansible.builtin.command: blkid -s UUID -o value {{ luks.device }}
   register: luks_uuid
   changed_when: false
 
+# tries: with several disks systemd tries the key of one on the next, and each
+# wrong try counts. With the default of 3 a disk could stay locked (seen with
+# three disks: two needed the third try). The key cache stays on,
+# so a passphrase typed once opens all disks.
 - name: "{{ luks.name }} | crypttab"
   ansible.builtin.lineinfile:
     path: /etc/crypttab
     regexp: '^{{ luks.name }}\s'
-    line: "{{ luks.name }} UUID={{ luks_uuid.stdout | trim }} none luks,_netdev,nofail,timeout={{ luks_unlock_timeout }}"
+    line: "{{ luks.name }} UUID={{ luks_uuid.stdout | trim }} none luks,_netdev,nofail,timeout={{ luks_unlock_timeout }},tries=10{{ ',discard' if luks.discard | default(false) else '' }}"
     create: true
     mode: "0600"
 
@@ -118,6 +109,15 @@
 - name: "{{ luks.name }} | Unlock through Tang"
   ansible.builtin.command: clevis luks unlock -d {{ luks.device }} -n {{ luks.name }}
   when: not luks_mapper.stat.exists
+
+# clevis unlocks without discard, crypttab only counts from the next boot.
+- name: "{{ luks.name }} | Allow discard on the open volume"
+  ansible.builtin.command: cryptsetup refresh --allow-discards --key-file - {{ luks.name }}
+  args:
+    stdin: "{{ luks_passphrase }}"
+    stdin_add_newline: false
+  when: not luks_mapper.stat.exists and luks.discard | default(false)
+  no_log: true
 
 - name: "{{ luks.name }} | Filesystem inside"
   ansible.builtin.command: blkid -p -o value -s TYPE /dev/mapper/{{ luks.name }}

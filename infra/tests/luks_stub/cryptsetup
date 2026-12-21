@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Test stub for cryptsetup open --test-passphrase (tests/luks_tang_e2e.sh).
+set -u
+[ "$1 $2" = "open --test-passphrase" ] || exit 2
+in="$(cat)"
+[ "$in" = "passphrase-0123456789" ] && grep -q '^0|pass|' "$STUB_STATE/slots" && exit 0
+while IFS='|' read -r s t u; do
+  [ "$t" = tang ] && [ "$in" = "key-$s" ] && exit 0
+done < "$STUB_STATE/slots"
+exit 2
