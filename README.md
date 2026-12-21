@@ -187,6 +187,8 @@ See the [reference](docs/wiki/reference.md) for more examples and all settings.
 - [x] Proxmox VE install over the network (`netboot/`)
 - [x] NFS exports and NFS mounts for unprivileged LXCs
 - [x] Tests for the restic backup in CI (render, unit, end to end, shellcheck)
+- [x] Move LUKS disks to a new Tang server, with a test in CI
+- [x] Proxmox Backup Server role
 - [ ] More tests in the pipelines ([#8](https://github.com/j551n-ncloud/git-iac/issues/8))
 
 See the [open issues](https://github.com/j551n-ncloud/git-iac/issues) for the full list.
