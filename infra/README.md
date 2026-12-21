@@ -278,6 +278,13 @@ ansible-vault encrypt_string --vault-password-file .vault_pass.txt \
 - `luks.yml` without Tang: the VM starts, the volume stays locked and unlocks when Tang returns
 - Recovery after the timeout, the passphrase slot, repeated runs without changes, and the refusal to format a disk that is not blank
 
+**Run in the private original (2026-12-11 to 12-19), then copied here:**
+
+- The move to a new Tang on a VM with 3 LUKS disks: bind, prove, two reboots, removal of the old binding
+- `tries=10`, `discard`, and Docker waiting for the LUKS mounts
+- `pbs.yml` on a new PBS 4.2 LXC, with one test backup
+- journald `ReadKMsg=no` on 3 k3s LXCs, the masked `systemd-ssh-generator`, and `nfs_export` on a fresh Debian 13 VM
+
 **Run each night in the private original since 2026-12-01, then copied here:**
 `backup.yml` on 7 hosts, a restore test on all 7 hosts (2026-12-03), and the first weekly prune, clean on all 7 hosts (2026-12-06).
 The failure alert opens a GitLab issue, comments on a repeat failure and closes it on success.
@@ -286,6 +293,7 @@ The copy here has not run against real storage.
 **Run in CI on every pull request** (`infra/tests`, the `test` job and `.github/workflows/tests.yml`):
 the restic templates rendered, unit tests for `restic-sqlite-dump` and `restic-backup-notify`,
 backup, restore, a failed hook, retention and the read check against a local restic repository, and shellcheck.
+`tests/luks_tang_e2e.sh` runs the Tang move against stub `clevis` and `cryptsetup`: bind, prove, removal and every refusal.
 
 **Also tested:** LXC creation, snapshots, `patch.yml`, `dist_upgrade.yml`, `gitlab_runner`,
 `k3s.yml`, the Helm values, `roles/zot`, `registry.yml`, `k3s_embedded_registry`,

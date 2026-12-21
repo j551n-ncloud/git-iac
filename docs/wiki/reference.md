@@ -6,8 +6,8 @@
 |---|---|
 | `infra/inventory/` | hosts, one line each, in numbered files; group classes in `group_vars/` |
 | `infra/bin/kickstart` | create, bootstrap and base a host from its inventory line |
-| `infra/playbooks/` | doctor, provision, bootstrap, base, runner, registry, k3s, tang, luks, backup, nfs, proxmox, patch, dist_upgrade, reports |
-| `infra/roles/` | `base`, `docker`, `tailscale`, `host_bootstrap`, `proxmox_lxc`, `proxmox_vm`, `proxmox_snapshot`, `proxmox_host`, `gitlab_runner`, `zot`, `k3s`, `tang`, `luks_clevis`, `restic_backup`, `nfs_export` |
+| `infra/playbooks/` | doctor, provision, bootstrap, base, runner, registry, k3s, tang, luks, backup, nfs, pbs, proxmox, patch, dist_upgrade, reports |
+| `infra/roles/` | `base`, `docker`, `tailscale`, `host_bootstrap`, `proxmox_lxc`, `proxmox_vm`, `proxmox_snapshot`, `proxmox_host`, `gitlab_runner`, `zot`, `k3s`, `tang`, `luks_clevis`, `restic_backup`, `nfs_export`, `pbs` |
 | `deploy/compose/` | one directory per stack |
 | `deploy/inventory/host_vars/` | which stacks run on which host |
 | `deploy/inventory/group_vars/<env>/vault_<stack>.yml` | per-stack secrets (`.example` files here) |
@@ -38,6 +38,11 @@ All are optional. The defaults are in the roles.
 | `deploy_user_sudo` | infra host_vars | `true` in `[base]` | `false`: base, patch, dist_upgrade and backup skip the host with a hint to run it as root |
 | `restic_backup_host_excludes` | infra host_vars | `[]` | extra restic excludes for this host |
 | `nfs_exports` | infra host_vars, `[nfs_servers]` | `[]` | NFS exports, one file each in `/etc/exports.d` |
+| `discard` | an entry of `luks_devices` | `false` | TRIM through LUKS (`discard` in crypttab, allowed on the open volume) |
+| `tang_new_url`, `tang_new_thp` | an entry of `luks_devices` | unset | move to a new Tang, see `infra/README.md`; nothing is bound while `tang_new_thp` is empty |
+| `luks_tang_verify`, `luks_tang_remove_old` | `-e` only | `false` | prove the new Tang slots; remove the old binding after a proof |
+| `pbs_datastore`, `pbs_datastore_path` | infra host_vars, `[pbs_servers]` | `Backup`, `/mnt/datastore` | the PBS datastore on the LXC mount point |
+| `pbs_timezone` | infra host_vars, `[pbs_servers]` | empty | timezone for GC and verify; empty leaves it as it is |
 | `proxmox_host_nfs_mounts` | infra host_vars of a node | `[]` | NFS mounts on the node, to bind into unprivileged LXCs |
 | `proxmox_host_no_subscription_repos` | `group_vars/proxmox_nodes.yml` | `true` | PVE 9 repos: no-subscription on, enterprise off |
 | `proxmox_host_remove_nag` | `group_vars/proxmox_nodes.yml` | `false` | removes the subscription popup, again after every update |
