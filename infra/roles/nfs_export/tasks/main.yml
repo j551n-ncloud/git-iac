@@ -4,6 +4,13 @@
     name: nfs-kernel-server
     state: present
 
+# A fresh Debian has no /etc/exports.d.
+- name: Exports directory
+  ansible.builtin.file:
+    path: /etc/exports.d
+    state: directory
+    mode: "0755"
+
 - name: Export files
   ansible.builtin.template:
     src: exports.j2
