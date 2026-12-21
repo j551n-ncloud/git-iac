@@ -1,0 +1,16 @@
+---
+# Proxmox Backup Server (roles/pbs) on [pbs_servers].
+#
+#   ansible-playbook playbooks/pbs.yml --limit <host>
+#
+# The datastore volume is a mount point of the LXC, added by hand on the node
+# (roles/proxmox_lxc creates only the rootfs):
+#   pct set <vmid> --mp0 <storage>:<size in GB>,mp=/mnt/datastore,backup=0
+# After a rebuild the PVE storage needs the new fingerprint:
+#   pvesm set <storage id> --fingerprint <fp from proxmox-backup-manager cert info>
+
+- name: Proxmox Backup Server
+  hosts: pbs_servers
+  become: true
+  roles:
+    - pbs
