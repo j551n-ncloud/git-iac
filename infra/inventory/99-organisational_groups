@@ -36,6 +36,10 @@ staging_vms
 # default; add the group that holds your NAS or file server.
 [nfs_servers:children]
 
+# Proxmox Backup Server (playbooks/pbs.yml). Empty by default; add the
+# group that holds your PBS LXC.
+[pbs_servers:children]
+
 # Tang servers for Clevis disk unlock (playbooks/tang.yml).
 [tang_servers:children]
 staging_tang

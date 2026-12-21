@@ -1,0 +1,6 @@
+---
+# The scheduler reads the timezone at start.
+- name: Restart PBS
+  ansible.builtin.systemd_service:
+    name: proxmox-backup-proxy
+    state: restarted

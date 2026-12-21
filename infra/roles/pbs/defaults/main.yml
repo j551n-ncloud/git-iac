@@ -1,0 +1,27 @@
+---
+# Proxmox Backup Server on Debian 13 (roles/pbs). Pruning happens in the PVE
+# backup jobs (/etc/pve/jobs.cfg), not here.
+pbs_suite: trixie
+# sha256 of https://enterprise.proxmox.com/debian/proxmox-archive-keyring-trixie.gpg
+pbs_keyring_sha256: 136673be77aba35dcce385b28737689ad64fd785a797e57897589aed08db6e45
+
+pbs_datastore: Backup
+pbs_datastore_path: /mnt/datastore        # mount point of the LXC, on its own volume
+pbs_gc_schedule: "05:00"                  # PBS wants the plain time, not "daily 05:00"
+pbs_verify_schedule: "06:00"
+pbs_verify_outdated_after: 30             # days; verify again after that
+
+# The PVE storage logs in as this user. The role creates it without a
+# password. Set one by hand as root in the CT (`user update --password` is
+# ignored by PBS):
+#   proxmox-backup-debug api update /access/password --userid pve@pbs --password <pw>
+# Then add the storage on a PVE node:
+#   pvesm add pbs <storage id> --server <pbs host> --datastore Backup \
+#     --username pve@pbs --password <pw> --fingerprint <fp>
+# DatastorePowerUser: back up, restore and prune its own backup groups.
+pbs_pve_user: pve@pbs
+pbs_pve_user_comment: PVE cluster storage
+pbs_pve_role: DatastorePowerUser
+
+# GC and verify times are local times. Empty: the timezone is not changed.
+pbs_timezone: ""   # for example Europe/Berlin

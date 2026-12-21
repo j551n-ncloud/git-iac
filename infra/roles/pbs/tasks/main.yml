@@ -1,0 +1,105 @@
+---
+# Proxmox Backup Server from the no-subscription repo, one datastore, GC and
+# verify jobs, and the user the PVE cluster stores its backups with.
+
+- name: Current timezone
+  ansible.builtin.command: timedatectl show -p Timezone --value
+  register: pbs_tz
+  changed_when: false
+  when: pbs_timezone | length > 0
+
+- name: Timezone {{ pbs_timezone }} (GC and verify run on local time)
+  ansible.builtin.command: timedatectl set-timezone {{ pbs_timezone }}
+  when: pbs_timezone | length > 0 and pbs_tz.stdout | trim != pbs_timezone
+  notify: Restart PBS
+
+- name: Proxmox archive keyring
+  ansible.builtin.get_url:
+    url: https://enterprise.proxmox.com/debian/proxmox-archive-keyring-{{ pbs_suite }}.gpg
+    dest: /usr/share/keyrings/proxmox-archive-keyring.gpg
+    checksum: "sha256:{{ pbs_keyring_sha256 }}"
+    mode: "0644"
+
+- name: PBS no-subscription repo
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/proxmox.sources
+    content: |
+      # Managed by Ansible (roles/pbs in infra). Local changes are overwritten.
+      Types: deb
+      URIs: http://download.proxmox.com/debian/pbs
+      Suites: {{ pbs_suite }}
+      Components: pbs-no-subscription
+      Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+    mode: "0644"
+
+- name: Proxmox Backup Server
+  ansible.builtin.apt:
+    name: proxmox-backup-server
+    state: present
+    update_cache: true
+
+# The package adds the enterprise repo, which needs a subscription.
+- name: Enterprise repo off
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/pbs-enterprise.sources
+    content: |
+      # Managed by Ansible (roles/pbs in infra): no subscription.
+      Types: deb
+      URIs: https://enterprise.proxmox.com/debian/pbs
+      Suites: {{ pbs_suite }}
+      Components: pbs-enterprise
+      Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+      Enabled: no
+    mode: "0644"
+
+- name: Datastores
+  ansible.builtin.command: proxmox-backup-manager datastore list --output-format json
+  register: pbs_ds
+  changed_when: false
+
+- name: Datastore {{ pbs_datastore }}
+  ansible.builtin.command: >-
+    proxmox-backup-manager datastore create {{ pbs_datastore }} {{ pbs_datastore_path }}
+    --gc-schedule {{ pbs_gc_schedule }}
+  when: pbs_datastore not in (pbs_ds.stdout | from_json | map(attribute='name') | list)
+
+- name: GC schedule
+  ansible.builtin.command: >-
+    proxmox-backup-manager datastore update {{ pbs_datastore }} --gc-schedule {{ pbs_gc_schedule }}
+  when: (pbs_ds.stdout | from_json | selectattr('name', 'equalto', pbs_datastore) | map(attribute='gc-schedule') | first | default('')) != pbs_gc_schedule
+
+- name: Verify jobs
+  ansible.builtin.command: proxmox-backup-manager verify-job list --output-format json
+  register: pbs_vj
+  changed_when: false
+
+- name: Verify job for {{ pbs_datastore }}
+  ansible.builtin.command: >-
+    proxmox-backup-manager verify-job create verify-{{ pbs_datastore | lower }}
+    --store {{ pbs_datastore }} --schedule {{ pbs_verify_schedule }}
+    --ignore-verified true --outdated-after {{ pbs_verify_outdated_after }}
+  when: ('verify-' ~ pbs_datastore | lower) not in (pbs_vj.stdout | from_json | map(attribute='id') | list)
+
+- name: Users
+  ansible.builtin.command: proxmox-backup-manager user list --output-format json
+  register: pbs_users
+  changed_when: false
+
+- name: User {{ pbs_pve_user }} (password is set by hand)
+  ansible.builtin.command: proxmox-backup-manager user create {{ pbs_pve_user }} --comment "{{ pbs_pve_user_comment }}"
+  when: pbs_pve_user not in (pbs_users.stdout | from_json | map(attribute='userid') | list)
+
+- name: ACLs
+  ansible.builtin.command: proxmox-backup-manager acl list --output-format json
+  register: pbs_acl
+  changed_when: false
+
+- name: "{{ pbs_pve_role }} for {{ pbs_pve_user }} on /datastore/{{ pbs_datastore }}"
+  ansible.builtin.command: >-
+    proxmox-backup-manager acl update /datastore/{{ pbs_datastore }} {{ pbs_pve_role }}
+    --auth-id {{ pbs_pve_user }}
+  when: >-
+    pbs_acl.stdout | from_json
+    | selectattr('ugid', 'equalto', pbs_pve_user)
+    | selectattr('path', 'equalto', '/datastore/' ~ pbs_datastore)
+    | selectattr('roleid', 'equalto', pbs_pve_role) | list | length == 0
