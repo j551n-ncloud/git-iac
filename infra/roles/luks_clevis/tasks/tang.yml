@@ -1,0 +1,135 @@
+---
+# Tang bindings of one device (luks). Included by device.yml.
+#
+# Normal run: binds tang_url when it is not bound yet. Never removes a binding.
+#
+# Move to a new Tang (tang_new_url set in host_vars):
+#   1. The new binding is added next to the old one (tang_url) as soon as
+#      tang_new_thp is not empty. The old binding stays.
+#   2. luks_tang_verify: true proves each new slot: the key comes from the
+#      new Tang and must pass cryptsetup --test-passphrase. The device stays
+#      open and nothing is changed or shown.
+#   3. luks_tang_remove_old: true removes the old binding (tang_url). It
+#      verifies first and refuses unless the new slot works and the
+#      passphrase slot works. It only touches slots of the old Tang URL.
+#      clevis luks unbind itself refuses a slot without a Clevis token.
+# Then edit host_vars: tang_url and tang_thp get the new values, tang_new_*
+# goes away. The tag luks_tang selects only these tasks.
+
+- name: "{{ luks.name }} | Tang slots"
+  ansible.builtin.include_tasks: tang_list.yml
+
+- name: "{{ luks.name }} | Bind to Tang"
+  ansible.builtin.command:
+    # -y trusts Tang's key unpinned; with tang_thp the pin decides instead.
+    argv: >-
+      {{ ['clevis', 'luks', 'bind'] + ([] if luks.tang_thp is defined else ['-y'])
+         + ['-k', '-', '-d', luks.device, 'tang',
+            {'url': luks.tang_url} | combine({'thp': luks.tang_thp} if luks.tang_thp is defined else {}) | to_json] }}
+    stdin: "{{ luks_passphrase }}"
+    stdin_add_newline: false
+  when:
+    - luks.tang_url not in (luks_tang_slots | map(attribute='url'))
+    # The old Tang is on its way out: never bind it again while removing it.
+    - not (luks_tang_remove_old | bool and luks.tang_new_url is defined)
+  no_log: true
+
+- name: "{{ luks.name }} | New Tang"
+  when: luks.tang_new_url is defined
+  block:
+    - name: "{{ luks.name }} | Waiting for the thumbprint of the new Tang"
+      ansible.builtin.debug:
+        msg: "tang_new_thp is empty: {{ luks.tang_new_url }} is not bound. Set the pin first, an unpinned bind is never done."
+      when: luks.tang_new_thp | default('') | length == 0
+
+    - name: "{{ luks.name }} | Bind to the new Tang, pinned"
+      ansible.builtin.command:
+        argv: >-
+          {{ ['clevis', 'luks', 'bind', '-k', '-', '-d', luks.device, 'tang',
+              {'url': luks.tang_new_url, 'thp': luks.tang_new_thp} | to_json] }}
+        stdin: "{{ luks_passphrase }}"
+        stdin_add_newline: false
+      when:
+        - luks.tang_new_thp | default('') | length > 0
+        - luks.tang_new_url not in (luks_tang_slots | map(attribute='url'))
+      no_log: true
+
+- name: "{{ luks.name }} | Prove the new Tang, remove the old one"
+  when:
+    - luks.tang_new_url is defined
+    - luks.tang_new_thp | default('') | length > 0
+    - luks_tang_verify | bool or luks_tang_remove_old | bool
+  block:
+    - name: "{{ luks.name }} | Tang slots after the bind"
+      ansible.builtin.include_tasks: tang_list.yml
+
+    - name: "{{ luks.name }} | Slots by Tang"
+      ansible.builtin.set_fact:
+        luks_slots_new: "{{ luks_tang_slots | selectattr('url', 'equalto', luks.tang_new_url) | map(attribute='slot') | list }}"
+        luks_slots_old: "{{ luks_tang_slots | selectattr('url', 'equalto', luks.tang_url) | map(attribute='slot') | list }}"
+
+    - name: "{{ luks.name }} | The new Tang is a different one, bound at least once"
+      ansible.builtin.assert:
+        quiet: true
+        that:
+          - luks.tang_new_url != luks.tang_url
+          - luks_slots_new | length > 0
+        fail_msg: "{{ luks.name }}: no Clevis slot for {{ luks.tang_new_url }} (or it equals tang_url)."
+
+    - name: "{{ luks.name }} | The passphrase works (nothing changes)"
+      ansible.builtin.command: cryptsetup open --test-passphrase --key-file - {{ luks.device }}
+      args:
+        stdin: "{{ luks_passphrase }}"
+        stdin_add_newline: false
+      changed_when: false
+      no_log: true
+
+    # The key comes out of clevis through the pipe and goes into cryptsetup.
+    # It is never printed, stored or written to a file. The device may be open.
+    # tail: clevis luks pass runs cryptsetup itself, and its memory warning
+    # (argon2 slot on a big disk) lands on stdout in front of the key.
+    - name: "{{ luks.name }} | Each new slot unlocks alone through the new Tang"
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        clevis luks pass -d {{ luks.device }} -s {{ item }} | tail -n 1
+        | cryptsetup open --test-passphrase --key-file - {{ luks.device }}
+      args:
+        executable: /bin/bash
+      loop: "{{ luks_slots_new }}"
+      changed_when: false
+
+- name: "{{ luks.name }} | Remove the old binding"
+  when:
+    - luks_tang_remove_old | bool
+    - luks.tang_new_url is defined
+    - luks.tang_new_thp | default('') | length > 0
+  block:
+    - name: "{{ luks.name }} | Only the old Tang slots go"
+      ansible.builtin.assert:
+        quiet: true
+        that:
+          - luks_slots_new | length > 0
+          - luks_slots_old | intersect(luks_slots_new) | length == 0
+        fail_msg: "{{ luks.name }}: refusing to remove, the new Tang has no proven slot of its own."
+
+    - name: "{{ luks.name }} | Unbind the old Tang (wipes only that Clevis slot)"
+      ansible.builtin.command: clevis luks unbind -d {{ luks.device }} -s {{ item }} -f
+      loop: "{{ luks_slots_old }}"
+
+    - name: "{{ luks.name }} | The passphrase still works"
+      ansible.builtin.command: cryptsetup open --test-passphrase --key-file - {{ luks.device }}
+      args:
+        stdin: "{{ luks_passphrase }}"
+        stdin_add_newline: false
+      changed_when: false
+      no_log: true
+
+    - name: "{{ luks.name }} | The new slot still unlocks"
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        clevis luks pass -d {{ luks.device }} -s {{ item }} | tail -n 1
+        | cryptsetup open --test-passphrase --key-file - {{ luks.device }}
+      args:
+        executable: /bin/bash
+      loop: "{{ luks_slots_new }}"
+      changed_when: false

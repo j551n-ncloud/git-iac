@@ -1,0 +1,18 @@
+---
+# Reads the Clevis Tang slots of luks.device into luks_tang_slots (slot, url).
+
+- name: "{{ luks.name }} | Clevis bindings"
+  ansible.builtin.command: clevis luks list -d {{ luks.device }}
+  register: luks_bindings
+  changed_when: false
+  failed_when: false
+
+- name: "{{ luks.name }} | Tang slots now"
+  ansible.builtin.set_fact:
+    luks_tang_slots: >-
+      {%- set out = [] -%}
+      {%- for l in luks_bindings.stdout_lines | select('match', '^[0-9]+: tang ') -%}
+      {%- set m = l | regex_search("^([0-9]+): tang '(.*)'$", '\\1', '\\2') -%}
+      {%- if m -%}{%- set _ = out.append({'slot': m[0] | int, 'url': (m[1] | from_json).url}) -%}{%- endif -%}
+      {%- endfor -%}
+      {{ out }}

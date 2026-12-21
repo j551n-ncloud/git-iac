@@ -31,3 +31,22 @@
   loop_control:
     loop_var: luks
     label: "{{ luks.name }}"
+
+# Docker must not start before the LUKS volumes are mounted: containers that
+# bind a mount point would write into the empty directory on the system disk
+# and keep using it after the mount (seen after a reboot).
+- name: Docker waits for the LUKS mount points
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/docker.service.d/wait-for-luks-mounts.conf
+    mode: "0644"
+    content: |
+      # Managed by Ansible (roles/luks_clevis in infra). Local changes are overwritten.
+      [Unit]
+      RequiresMountsFor={{ luks_devices | map(attribute='mountpoint') | join(' ') }}
+  register: luks_docker_dropin
+  when: luks_devices | length > 0
+
+- name: Reload systemd after the Docker drop-in
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: luks_docker_dropin is changed

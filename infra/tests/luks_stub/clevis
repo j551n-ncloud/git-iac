@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Test stub for clevis (tests/luks_tang_e2e.sh). State: $STUB_STATE/slots,
+# lines "slot|type|url". $STUB_DOWN: URL of a Tang that does not answer.
+set -u
+f="$STUB_STATE/slots"
+[ "$1 $2" = "luks list" ] && {
+  while IFS='|' read -r s t u; do
+    [ "$t" = tang ] && printf '%s: tang '"'"'{"url":"%s","adv":{"keys":[{"kty":"EC"}]}}'"'"'\n' "$s" "$u"
+  done < "$f"
+  exit 0; }
+[ "$1 $2" = "luks bind" ] && {
+  json="${*: -1}"
+  url="$(printf '%s' "$json" | sed -E 's/.*"url": ?"([^"]*)".*/\1/')"
+  [ "$url" = "${STUB_DOWN:-}" ] && exit 1
+  cat >/dev/null
+  n=1; while grep -q "^$n|" "$f"; do n=$((n+1)); done
+  echo "$n|tang|$url" >> "$f"; echo "bind $url" >> "$STUB_STATE/log"; exit 0; }
+[ "$1 $2" = "luks pass" ] && {
+  [ "$3" = -d ] && [ "$5" = -s ] || exit 2
+  line="$(grep "^$6|tang|" "$f")" || exit 1
+  [ "${line##*|}" = "${STUB_DOWN:-}" ] && exit 1
+  # Like the real one on a big disk: the cryptsetup warning comes first.
+  echo 'Warning: keyslot operation could fail as it requires more than available memory.'
+  printf 'key-%s' "$6"; exit 0; }
+[ "$1 $2" = "luks unbind" ] && {
+  grep -q "^$6|tang|" "$f" || { echo "No clevis slot detected" >&2; exit 1; }
+  grep -v "^$6|" "$f" > "$f.new"; mv "$f.new" "$f"; echo "unbind $6" >> "$STUB_STATE/log"; exit 0; }
+exit 2

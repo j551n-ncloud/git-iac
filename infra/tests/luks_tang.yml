@@ -1,0 +1,19 @@
+---
+# Runs roles/luks_clevis/tasks/tang.yml against the stubs in tests/luks_stub
+# (see luks_tang_e2e.sh). No device, no Tang, no secret.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    luks_passphrase: passphrase-0123456789
+    luks_tang_verify: false
+    luks_tang_remove_old: false
+    luks:
+      name: t
+      device: /dev/stub
+      tang_url: http://old.test:7500
+      tang_thp: oldthp
+      tang_new_url: https://new.test
+      tang_new_thp: "{{ new_thp | default('') }}"
+  tasks:
+    - ansible.builtin.include_tasks: ../roles/luks_clevis/tasks/tang.yml
