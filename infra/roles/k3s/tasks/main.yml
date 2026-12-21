@@ -16,6 +16,28 @@
   ansible.builtin.command: systemd-tmpfiles --create /etc/tmpfiles.d/kmsg.conf
   when: k3s_kmsg.changed
 
+# journald reads /dev/kmsg by default. Here it is the console, which reports
+# "readable" without end, and journald then spins at 100 % CPU (seen after a
+# reboot of the Proxmox host). The kubelet still uses the link.
+- name: journald drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    mode: "0755"
+
+- name: journald does not read /dev/kmsg
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/no-kmsg.conf
+    content: "[Journal]\nReadKMsg=no\n"
+    mode: "0644"
+  register: k3s_journald_kmsg
+
+- name: Restart journald after the change
+  ansible.builtin.systemd_service:
+    name: systemd-journald
+    state: restarted
+  when: k3s_journald_kmsg.changed
+
 - name: Config directory
   ansible.builtin.file:
     path: /etc/rancher/k3s

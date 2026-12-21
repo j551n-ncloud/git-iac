@@ -43,3 +43,26 @@
     owner: root
     group: root
     mode: "0644"
+
+# Debian 13's systemd-ssh-generator tries to offer SSH over AF_VSOCK at
+# every boot. Proxmox VMs have no vsock device, so it only logs "Failed to
+# query local AF_VSOCK CID". SSH over vsock is not used: mask the generator.
+- name: Generator for SSH over AF_VSOCK exists
+  ansible.builtin.stat:
+    path: /usr/lib/systemd/system-generators/systemd-ssh-generator
+  register: base_ssh_generator
+
+- name: Directory for local generator overrides
+  ansible.builtin.file:
+    path: /etc/systemd/system-generators
+    state: directory
+    mode: "0755"
+  when: base_ssh_generator.stat.exists
+
+- name: Mask systemd-ssh-generator (no SSH over AF_VSOCK)
+  ansible.builtin.file:
+    src: /dev/null
+    dest: /etc/systemd/system-generators/systemd-ssh-generator
+    state: link
+    force: true
+  when: base_ssh_generator.stat.exists
