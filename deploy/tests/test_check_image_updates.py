@@ -9,8 +9,11 @@ import importlib.util
 import os
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+
+import requests
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -145,7 +148,7 @@ class LatestTagTest(unittest.TestCase):
     def latest(self, current, tags, registry="docker.io"):
         ref = self.m.ImageRef("s", Path("f"), 1, registry, "x/y", current, False, f"x/y:{current}")
         self.m.fetch_dockerhub_tags = lambda repo: tags
-        self.m.fetch_ghcr_tags = lambda repo: tags
+        self.m.fetch_v2_tags = lambda registry, repo, pinned: tags
         return self.m.latest_stable_tag(ref)
 
     def test_picks_the_newest_stable_tag(self):
@@ -177,6 +180,95 @@ class LatestTagTest(unittest.TestCase):
         latest, reason = self.latest("1.2.3", ["9.9.9"], registry="registry.example.com")
         self.assertIsNone(latest)
         self.assertIn("not queried", reason)
+
+
+class V2TagsTest(unittest.TestCase):
+    def setUp(self):
+        self.m = load_module()
+        self.asked = []
+        self.urls = []
+
+    def fetch(self, repo, tags, registry="ghcr.io"):
+        test = self
+
+        class Resp:
+            status_code, links = 200, {}
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"token": "t", "tags": tags}
+
+        class Session:
+            def get(self, url, params=None, **kw):
+                test.urls.append(url)
+                if url.endswith("/tags/list"):
+                    test.asked.append(params)
+                return Resp()
+
+        self.m.SESSION = Session()
+        return self.m.fetch_v2_tags(registry, repo, "v3.4.3")
+
+    def test_immich_is_read_from_the_pinned_tag(self):
+        self.assertEqual(self.fetch("immich-app/immich-server", ["v4.0.0"]), ["v4.0.0"])
+        self.assertEqual(self.asked, [{"n": 1000, "last": "v3.4.3"}])
+
+    def test_everything_else_is_read_from_the_start(self):
+        self.fetch("o/app", ["v1.0.0"])
+        self.assertEqual(self.asked, [{"n": 1000}])
+
+    def test_gitlab_is_asked_at_its_own_addresses(self):
+        self.assertEqual(self.fetch("o/app", ["1.0.0"], "registry.gitlab.com"), ["1.0.0"])
+        self.assertEqual(self.urls, ["https://gitlab.com/jwt/auth",
+                                     "https://registry.gitlab.com/v2/o/app/tags/list"])
+
+    def test_nothing_after_the_pin_is_an_empty_list(self):
+        """ghcr.io answers `"tags": null` then."""
+        self.assertEqual(self.fetch("immich-app/immich-server", None), [])
+
+
+class RateLimitTest(unittest.TestCase):
+    """A 429 is about this moment, not about the image."""
+
+    def setUp(self):
+        self.m = load_module()
+        self.waits = []
+        self.m.time = types.SimpleNamespace(sleep=self.waits.append)
+
+    def answer(self, *statuses):
+        left = list(statuses)
+        body = {"token": "t", "tags": ["v2.0.0"], "results": [{"name": "2.0.0"}]}
+
+        class Response(Resp):
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise requests.HTTPError(f"HTTP {self.status_code}")
+
+        class Session:
+            def get(self, url, **kw):
+                return Response(left.pop(0) if left else 200, body)
+
+        self.m.SESSION = Session()
+
+    def test_a_429_on_the_token_or_the_tag_list_is_tried_again(self):
+        self.answer(429, 200, 429, 429, 200)
+        self.assertEqual(self.m.fetch_v2_tags("ghcr.io", "o/a", "v1.0.0"), ["v2.0.0"])
+        self.assertEqual(self.waits, [2, 2, 5])
+
+    def test_docker_hub_is_tried_again_too(self):
+        self.answer(429, 200)
+        self.assertEqual(self.m.fetch_dockerhub_tags("o/a"), ["2.0.0"])
+
+    def test_it_gives_up_after_the_last_wait(self):
+        self.answer(*[429] * 50)
+        self.assertIsNone(self.m.fetch_v2_tags("ghcr.io", "o/a", "v1.0.0"))
+        self.assertEqual(self.waits, list(self.m.RATE_LIMIT_WAITS))
+
+    def test_other_errors_are_not_retried(self):
+        self.answer(500)
+        self.assertIsNone(self.m.fetch_v2_tags("ghcr.io", "o/a", "v1.0.0"))
+        self.assertEqual(self.waits, [])
 
 
 class FindImagesTest(unittest.TestCase):
@@ -295,6 +387,18 @@ class SyncTest(unittest.TestCase):
         """No tag list this run means unknown, not up to date."""
         self.m.sync_mrs(self.outdated("1.3.0"))
         self.m.sync_mrs({}, unverified={"app"})
+        self.assertEqual(self.gl.mrs[0]["state"], "opened")
+
+    def test_a_half_checked_stack_gets_no_mr(self):
+        self.m.sync_mrs(self.outdated("2.0.0"), unverified={"app"})
+        self.assertEqual(self.gl.mrs, [])
+        self.assertNotIn("image-update/app", self.gl.branches)
+
+    def test_a_half_checked_stack_keeps_its_open_mr_as_it_is(self):
+        self.m.sync_mrs(self.outdated("1.3.0"))
+        before = self.gl.branches["image-update/app"]
+        self.m.sync_mrs(self.outdated("1.4.0"), unverified={"app"})
+        self.assertEqual(self.gl.branches["image-update/app"], before)
         self.assertEqual(self.gl.mrs[0]["state"], "opened")
 
     def test_a_registry_failure_does_not_close_the_open_issue(self):

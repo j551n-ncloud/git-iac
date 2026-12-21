@@ -120,6 +120,10 @@
     # radius a docker-compose.yml edit already has. Every other run
     # keeps `auto`, so an unrelated redeploy (a digest bump elsewhere)
     # doesn't pay for a recreate it doesn't need.
+    #
+    # Retried only when a registry rate limit stopped the pull (ghcr.io
+    # did on 2026-12-20), which happens before any container is touched.
+    # Every other failure still fails at once.
     - name: "{{ stack.name }} | Pull if needed and (re)create the stack"
       community.docker.docker_compose_v2:
         project_src: "{{ stack_path }}"
@@ -130,6 +134,11 @@
         remove_orphans: true
         recreate: "{{ 'always' if (compose_file_copy.changed or extra_files_copy.changed | default(false)) else 'auto' }}"
       register: compose_result
+      until: >-
+        compose_result is succeeded or
+        (compose_result.msg | default('')) is not search('retry-after|toomanyrequests|too many requests', ignorecase=true)
+      retries: 4
+      delay: 15
 
     # A successful `docker compose up` only means the containers were
     # created. It says nothing about whether they stayed up or passed

@@ -22,9 +22,9 @@ Deliberately conservative:
     tag single-platform variants of a release alongside the multi-arch
     tag itself, and a platform name's digits (a Windows build year, an
     arch's own number) would otherwise out-rank the real version
-  - only Docker Hub and ghcr.io are queried; anything else (private
-    registries like registry.example.com, or a private ghcr.io image) is
-    skipped rather than guessed at
+  - only Docker Hub, ghcr.io and registry.gitlab.com are queried;
+    anything else (private registries like registry.example.com, or a private
+    ghcr.io image) is skipped rather than guessed at
 
 Nothing is dropped silently: every image line it does not check is
 printed under `not checked` with the reason. An image this script never
@@ -111,6 +111,9 @@ AUTO_MERGE_LEVELS = ("patch", "minor")
 # needs a head pipeline to attach to; if it isn't there yet, the next
 # daily run picks the MR up again.
 PIPELINE_WAIT_SECONDS = 60
+
+# Seconds to wait before each new try when a registry answers 429.
+RATE_LIMIT_WAITS = (2, 5, 15, 30)
 
 SESSION = requests.Session()
 SESSION.headers["User-Agent"] = "deploy-image-update-check/1.0"
@@ -286,13 +289,28 @@ def find_images() -> tuple[list[ImageRef], list[Skipped]]:
     return refs, skips
 
 
+def registry_get(url: str, **kwargs) -> requests.Response:
+    """GET from a registry, waiting and asking again on a 429.
+
+    Fixed waits, not the Retry-After header: ghcr.io has answered with
+    values like "712.931µs", which is not valid there. The last 429 is
+    returned as it is, so callers handle it like any other bad status."""
+    for wait in RATE_LIMIT_WAITS:
+        resp = SESSION.get(url, **kwargs)
+        if resp.status_code != 429:
+            return resp
+        print(f"  ~ rate limited by {url.split('/')[2]}, trying again in {wait}s", file=sys.stderr)
+        time.sleep(wait)
+    return SESSION.get(url, **kwargs)
+
+
 def fetch_dockerhub_tags(repo: str, max_pages: int = 5) -> list[str] | None:
     tags: list[str] = []
     url = f"https://hub.docker.com/v2/repositories/{repo}/tags"
     params = {"page_size": 100, "ordering": "last_updated"}
     for _ in range(max_pages):
         try:
-            resp = SESSION.get(url, params=params, timeout=15)
+            resp = registry_get(url, params=params, timeout=15)
         except requests.RequestException as e:
             print(f"  ! docker hub request failed for {repo}: {e}", file=sys.stderr)
             return None
@@ -309,7 +327,22 @@ def fetch_dockerhub_tags(repo: str, max_pages: int = 5) -> list[str] | None:
     return tags
 
 
-def fetch_ghcr_tags(repo: str, max_pages: int = 20) -> list[str] | None:
+# Immich has over 35,000 tags, oldest first. Reading them all runs into
+# ghcr.io's rate limit before the current versions come up, so these start
+# at the pinned tag. Not the default: a pin pushed after a newer major (a
+# backport) would hide that major.
+TAGS_FROM_PIN = {"immich-app/immich-server", "immich-app/immich-machine-learning"}
+
+
+# Registries that answer the standard /v2/ API, and where each one hands out
+# the anonymous pull token it wants.
+TOKEN_ENDPOINTS = {
+    "ghcr.io": ("https://ghcr.io/token", {}),
+    "registry.gitlab.com": ("https://gitlab.com/jwt/auth", {"service": "container_registry"}),
+}
+
+
+def fetch_v2_tags(registry: str, repo: str, pinned: str, max_pages: int = 20) -> list[str] | None:
     """Every tag in the repo, following the registry's pagination.
 
     This MUST page. /v2/<repo>/tags/list returns one page and points at
@@ -321,9 +354,10 @@ def fetch_ghcr_tags(repo: str, max_pages: int = 20) -> list[str] | None:
     behind, which is exactly what this script reported until 2026-09-15.
     """
     try:
-        token_resp = SESSION.get(
-            "https://ghcr.io/token",
-            params={"scope": f"repository:{repo}:pull"},
+        token_url, token_params = TOKEN_ENDPOINTS[registry]
+        token_resp = registry_get(
+            token_url,
+            params={**token_params, "scope": f"repository:{repo}:pull"},
             timeout=15,
         )
         token_resp.raise_for_status()
@@ -331,24 +365,26 @@ def fetch_ghcr_tags(repo: str, max_pages: int = 20) -> list[str] | None:
         headers = {"Authorization": f"Bearer {token}"}
 
         tags: list[str] = []
-        url, params = f"https://ghcr.io/v2/{repo}/tags/list", {"n": 1000}
+        url, params = f"https://{registry}/v2/{repo}/tags/list", {"n": 1000}
+        if repo in TAGS_FROM_PIN:
+            params["last"] = pinned
         for _ in range(max_pages):
-            resp = SESSION.get(url, headers=headers, params=params, timeout=15)
+            resp = registry_get(url, headers=headers, params=params, timeout=15)
             if resp.status_code == 401:
-                print(f"  ~ ghcr.io/{repo} is private (no anonymous pull) - skipping", file=sys.stderr)
+                print(f"  ~ {registry}/{repo} is private (no anonymous pull) - skipping", file=sys.stderr)
                 return None
             resp.raise_for_status()
-            tags.extend(resp.json().get("tags", []))
+            tags.extend(resp.json().get("tags") or [])  # null when nothing follows `last`
             nxt = resp.links.get("next", {}).get("url")
             if not nxt:
                 return tags
             # The Link header is relative (/v2/...), and already carries
             # its own `n`/`last` query string.
-            url, params = requests.compat.urljoin("https://ghcr.io", nxt), None
-        print(f"  ! ghcr.io/{repo} has more than {max_pages} pages of tags - list truncated", file=sys.stderr)
+            url, params = requests.compat.urljoin(f"https://{registry}", nxt), None
+        print(f"  ! {registry}/{repo} has more than {max_pages} pages of tags - list truncated", file=sys.stderr)
         return tags
     except requests.RequestException as e:
-        print(f"  ! ghcr.io request failed for {repo}: {e}", file=sys.stderr)
+        print(f"  ! {registry} request failed for {repo}: {e}", file=sys.stderr)
         return None
 
 
@@ -362,8 +398,8 @@ def latest_stable_tag(ref: ImageRef) -> tuple[str | None, str | None]:
 
     if ref.registry == "docker.io":
         tags = fetch_dockerhub_tags(ref.repo)
-    elif ref.registry == "ghcr.io":
-        tags = fetch_ghcr_tags(ref.repo)
+    elif ref.registry in TOKEN_ENDPOINTS:
+        tags = fetch_v2_tags(ref.registry, ref.repo, ref.current_tag)
     else:
         return None, f"{ref.registry} is not queried (private/unsupported registry)"
 
@@ -395,10 +431,10 @@ def latest_stable_tag(ref: ImageRef) -> tuple[str | None, str | None]:
 def check_all() -> tuple[list[Outdated], set[str]]:
     """(outdated images, stacks with an image the registry would not list).
 
-    The second half exists for the closing step in sync_mrs/sync_issues:
-    "nothing outdated in this stack" closes its open MR or issue, and a
-    registry hiccup looks exactly like that. Such a stack keeps whatever
-    is open until a run can actually see its tags again."""
+    The second half exists for sync_mrs/sync_issues: "nothing outdated in
+    this stack" closes its open MR or issue, and a registry hiccup looks
+    exactly like that. Such a stack keeps whatever is open, and gets no
+    new or updated MR, until a run can see the tags of all its images."""
     refs, skips = find_images()
     outdated: list[Outdated] = []
     unverified: set[str] = set()
@@ -727,6 +763,13 @@ def sync_mrs(by_stack: dict[str, list[Outdated]], unverified: set[str] = frozens
     open_mrs = find_open_bump_mrs(base, headers)
 
     for stack, items in by_stack.items():
+        # Each run rebuilds the file from main, so a bump MR made without
+        # one image's tags drops that image's bump from an earlier run.
+        # Images released together then drift apart (immich, 2026-12-20:
+        # server back on v3 next to machine learning v4).
+        if stack in unverified:
+            print(f"  ! {stack}: not every image could be checked, no bump MR this run", file=sys.stderr)
+            continue
         rel_path = str(items[0].ref.file.relative_to(REPO_ROOT))
         lines = items[0].ref.file.read_text().splitlines(keepends=True)
         drifted = False
