@@ -58,14 +58,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Ansible and the collections
-        run: |
-          sudo python3 -m pip install --quiet --break-system-packages ansible-core
-          for repo in infra deploy; do    # Galaxy answers 503 now and then
-            for wait in 10 20 40 0; do
-              sudo ansible-galaxy collection install -r $repo/requirements.yml && break
-              [ $wait != 0 ] && sleep $wait || exit 1
-            done
-          done
+      # The full package: it has the collections of both requirements.yml,
+      # so this job does not depend on Ansible Galaxy.
+      - name: Ansible with its collections
+        run: sudo python3 -m pip install --quiet --break-system-packages ansible
       - name: adopt a host and two stacks, then deploy them
         run: sudo env ADOPT_E2E=throwaway bash infra/tests/adopt_e2e.sh

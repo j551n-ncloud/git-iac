@@ -112,7 +112,7 @@ ok "a second run changes nothing"
 echo "== adopt stack"
 (umask 077; openssl rand -base64 24 > ../deploy/.vault_pass.txt)
 bin/adopt stack oldbox | tee "$work/list"
-grep -q /srv/notes "$work/list" && grep -q /srv/wiki "$work/list" || die "list of stacks"
+[ "$(grep -cE '/srv/(notes|wiki) ' "$work/list")" = 2 ] || die "list of stacks"
 bin/adopt stack oldbox /srv/notes --yes | tee "$work/out"
 bin/adopt stack oldbox /srv/wiki --yes | tee -a "$work/out"
 [ "$(grep -c 'recreates 1 container' "$work/out")" = 2 ] || die "the dry run must announce both restarts"
@@ -123,7 +123,7 @@ ok "both stacks in the repo, secrets encrypted, containers untouched"
 echo "== the first real deploy"
 deploy() {
   (cd ../deploy && ansible-playbook -i ../infra/inventory -i inventory playbooks/deploy.yml \
-    --limit oldbox --vault-password-file .vault_pass.txt "$@")
+    --limit oldbox --vault-password-file .vault_pass.txt)
 }
 deploy
 app_env notes-web-1 | diff "$work/env-before" - || die "the containers got other values"
