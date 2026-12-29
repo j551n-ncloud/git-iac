@@ -122,7 +122,7 @@ This is the short version. The [tutorial](docs/proxmox-tutorial.md) has the full
    ```
 
 2. Set your network, nodes and deploy key. Change the files in step 2 of the [tutorial](docs/proxmox-tutorial.md).
-3. Do the steps in this example:
+3. Do the steps in this example. Run them from the root of the repo. Each part has its own `ansible.cfg`, so Ansible runs inside its folder:
 
 ```bash
 # 1. a minimal API token (run on a Proxmox node, as root)
@@ -135,12 +135,15 @@ $EDITOR infra/inventory/group_vars/all.yml infra/inventory/05-proxmox
 infra/bin/kickstart --free
 infra/bin/kickstart <host> --check     # dry run, then without --check
 
-# 4. the runner, then stacks
-ansible-playbook infra/playbooks/runner.yml --limit <runner>
-ansible-playbook deploy/playbooks/deploy.yml --limit <host> -e stack_filter=<name>
+# 4. the runner. Set its token first, see step 4 of the tutorial
+(cd infra && ansible-playbook playbooks/runner.yml --limit <runner> --vault-password-file .vault_pass.txt)
 
-# 5. optional: a new Proxmox node over the network (see netboot/README.md)
-cd netboot && ansible-playbook playbooks/pve_install.yml -e node=<name>
+# 5. a stack from deploy/inventory/host_vars/<host>.yml, see "Usage"
+(cd deploy && ansible-galaxy collection install -r requirements.yml)
+(cd deploy && ansible-playbook -i ../infra/inventory -i inventory playbooks/deploy.yml --limit <host> -e stack_filter=<name>)
+
+# 6. optional: a new Proxmox node over the network (see netboot/README.md)
+(cd netboot && ansible-playbook playbooks/pve_install.yml -e node=<name>)
 ```
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
