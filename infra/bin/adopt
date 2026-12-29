@@ -1,0 +1,788 @@
+#!/usr/bin/env python3
+"""Takes over a host or a Compose stack that already runs.
+
+  bin/adopt                         asks for the address, then for stack folders
+  bin/adopt host <ip>               an LXC or VM: inventory line, SSH key, deploy user
+  bin/adopt stack <host>            lists the Compose projects on a host
+  bin/adopt stack <host> <folder>   one stack: compose file, vault, host_vars
+
+Options:
+  --check          show what would change, change nothing
+  --yes            do not ask before a change
+  --group NAME     host: inventory group (default: services_apps)
+  --vmid N         host: the guest, if Proxmox does not know its address
+  --user NAME      host: login for the first connection (default: root)
+
+It only adds: a new inventory line, new files, a new entry in `stacks`. It
+never overwrites one, never restarts a container and never deploys. You
+review the result with git and commit it. See docs/migration.md.
+
+ssh and sudo ask for a password themselves, on the terminal. This script
+never sees it. Values from a stack's .env stay in memory until ansible-vault
+has encrypted them; one check renders them into a private temporary folder
+and deletes it again.
+
+Needs .proxmox.json (like bin/kickstart) for `host`, and the deploy repo next
+to this one, with .vault_pass.txt, for `stack`.
+"""
+import argparse
+import concurrent.futures
+import glob
+import json
+import os
+import posixpath
+import re
+import shlex
+import shutil
+import ssl
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+
+INFRA = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEPLOY = os.path.join(os.path.dirname(INFRA), "deploy")
+SECRET_NAME = re.compile(r"pass|secret|token|credential|private|api_?key|_key$|^key$", re.I)
+URL_LOGIN = re.compile(r"://[^/\s:@\"'$]+:[^@\s\"'${}]+@")
+ENV_LINE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*(.*)$", re.S)
+QUOTED = {q: re.compile(q + r"(?:[^" + q + r"\\]|\\.)*" + q, re.S) for q in "\"'"}
+
+
+class Stop(Exception):
+    """A reason to end without (further) changes, shown to the user."""
+
+
+# ---- small helpers -------------------------------------------------------
+
+def tool(name):
+    """Same lookup as bin/kickstart: deploy's virtualenv, then PATH."""
+    venv = os.path.join(DEPLOY, ".venv-ansible", "bin", name)
+    return venv if os.access(venv, os.X_OK) else name
+
+
+def run(cmd, cwd=None, stdin=None):
+    try:
+        return subprocess.run(cmd, cwd=cwd, input=stdin, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise Stop(f"{cmd[0]} is not installed.") from None
+
+
+def tail(proc, lines=12):
+    return "\n".join((proc.stdout + proc.stderr).strip().splitlines()[-lines:])
+
+
+def confirm(args, question):
+    if args.yes:
+        return
+    try:
+        answer = input(f"\n{question} [y/N] ")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        raise Stop("Nothing changed.")
+
+
+class Changes:
+    """Files this run wrote, so a failed check can put everything back."""
+
+    def __init__(self):
+        self.before = {}
+        self.folders = []
+
+    def write(self, path, text, new=False, mode=0o644):
+        folder = os.path.dirname(path)
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+            self.folders.append(folder)
+        if path not in self.before:
+            if os.path.exists(path):
+                if new:
+                    raise Stop(f"{path} exists already.")
+                with open(path, encoding="utf-8", newline="") as f:
+                    self.before[path] = f.read()
+            else:
+                self.before[path] = None
+        if self.before[path] is None and not os.path.exists(path):
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode))
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+
+    def undo(self):
+        for path, text in self.before.items():
+            if text is not None:
+                with open(path, "w", encoding="utf-8", newline="") as f:
+                    f.write(text)
+            elif os.path.exists(path):
+                os.remove(path)
+        for folder in reversed(self.folders):
+            if os.path.isdir(folder) and not os.listdir(folder):
+                os.rmdir(folder)
+
+
+# ---- inventory -----------------------------------------------------------
+
+def vault_args():
+    path = os.path.join(DEPLOY, ".vault_pass.txt")
+    return ["--vault-password-file", path] if os.path.exists(path) else []
+
+
+def inventory(sources, cwd, extra=()):
+    cmd = [tool("ansible-inventory")]
+    for source in sources:
+        cmd += ["-i", source]
+    proc = run(cmd + ["--list", *extra], cwd=cwd)
+    if proc.returncode:
+        raise Stop("ansible-inventory failed:\n" + tail(proc))
+    return json.loads(proc.stdout)
+
+
+def infra_inventory(*more):
+    return inventory([os.path.join(INFRA, "inventory"), *more], INFRA)
+
+
+def deploy_sources():
+    return [os.path.join(INFRA, "inventory"), os.path.join(DEPLOY, "inventory")]
+
+
+def hosts_of(inv, group, seen=None):
+    seen = seen or set()
+    if group in seen or group not in inv:
+        return set()
+    seen.add(group)
+    found = set(inv[group].get("hosts", []))
+    for child in inv[group].get("children", []):
+        found |= hosts_of(inv, child, seen)
+    return found
+
+
+def add_host_line(text, group, line):
+    """The file with `line` after the last host of [group], None without that group."""
+    lines = text.splitlines(keepends=True)
+    header = next((i for i, l in enumerate(lines) if re.match(rf"\[{re.escape(group)}\]\s*(#.*)?$", l)), None)
+    if header is None:
+        return None
+    at = header
+    for i in range(header + 1, len(lines)):
+        if lines[i].startswith("["):
+            break
+        if lines[i].strip() and not lines[i].lstrip().startswith(("#", ";")):
+            at = i
+    if not lines[at].endswith("\n"):
+        lines[at] += "\n"
+    lines.insert(at + 1, line + "\n")
+    return "".join(lines)
+
+
+# ---- Proxmox (read only) -------------------------------------------------
+
+class Proxmox:
+    def __init__(self):
+        path = os.path.join(INFRA, ".proxmox.json")
+        if not os.path.exists(path):
+            raise Stop("missing .proxmox.json (Proxmox API credentials), see docs/proxmox-tutorial.md, step 1")
+        with open(path, encoding="utf-8") as f:
+            cfg = json.load(f)
+        self.url = cfg["proxmox_api_url"].rstrip("/") + "/api2/json/"
+        self.auth = f"PVEAPIToken={cfg['proxmox_api_token_id']}={cfg['proxmox_api_token_secret']}"
+        self.tls = ssl.create_default_context()
+        if not cfg.get("proxmox_api_validate_certs", False):
+            self.tls.check_hostname = False
+            self.tls.verify_mode = ssl.CERT_NONE
+
+    def get(self, path):
+        request = urllib.request.Request(self.url + path, headers={"Authorization": self.auth})
+        with urllib.request.urlopen(request, timeout=30, context=self.tls) as reply:
+            return json.load(reply)["data"]
+
+    def config(self, guest):
+        return self.get(f"nodes/{guest['node']}/{guest['type']}/{guest['vmid']}/config")
+
+    def live_addresses(self, guest):
+        base = f"nodes/{guest['node']}/{guest['type']}/{guest['vmid']}/"
+        if guest["type"] == "lxc":
+            return [(i.get("inet") or "").split("/")[0] for i in self.get(base + "interfaces") or []]
+        nics = (self.get(base + "agent/network-get-interfaces") or {}).get("result", [])
+        return [a.get("ip-address") for n in nics for a in n.get("ip-addresses", [])]
+
+    def find(self, ip, vmid=None):
+        """(guest, config, True if the address is static) of the guest with this address."""
+        try:
+            guests = [g for g in self.get("cluster/resources?type=vm") if not g.get("template")]
+        except (urllib.error.URLError, OSError) as e:
+            raise Stop(f"The Proxmox API does not answer: {e}") from None
+        if vmid:
+            guests = [g for g in guests if g["vmid"] == vmid]
+            if not guests:
+                raise Stop(f"Proxmox has no guest with vmid {vmid}.")
+        static, live, unread = [], [], []
+        for guest in guests:
+            try:
+                cfg = self.config(guest)
+            except (urllib.error.URLError, OSError):
+                unread.append(str(guest["vmid"]))
+                continue
+            fixed = re.search(r"\bip=([0-9.]+)", cfg.get("net0" if guest["type"] == "lxc" else "ipconfig0", ""))
+            if fixed and fixed[1] == ip:
+                static.append((guest, cfg, True))
+            elif vmid:
+                live.append((guest, cfg, False))
+            elif guest.get("status") == "running":
+                try:
+                    if ip in self.live_addresses(guest):
+                        live.append((guest, cfg, False))
+                except (urllib.error.URLError, OSError):
+                    pass    # no guest agent, or the token may not ask it
+        found = static or live
+        if len(found) == 1:
+            return found[0]
+        if found:
+            raise Stop(f"{ip} belongs to more than one guest: "
+                       + ", ".join(f"{g['vmid']} {g.get('name')}" for g, _, _ in found) + ". Use --vmid.")
+        raise Stop(f"No guest in Proxmox has the address {ip}. For a VM without guest agent, use --vmid."
+                   + (f" Not readable: vmid {', '.join(unread)}." if unread else ""))
+
+
+def sizes(guest, cfg):
+    """What roles/proxmox_lxc and roles/proxmox_vm compare, read from the guest."""
+    number = lambda value, default: int((re.search(r"\d+", str(value or "")) or [default])[0])
+    if guest["type"] == "qemu":
+        return {"vm_cores": number(cfg.get("cores"), 1), "vm_memory": number(cfg.get("memory"), 512)}
+    found = {"lxc_cores": number(cfg.get("cores"), 1), "lxc_memory": number(cfg.get("memory"), 512),
+             "lxc_swap": number(cfg.get("swap", 512), 0)}
+    disk = re.search(r"size=(\d+)([GT])", cfg.get("rootfs", ""))
+    if disk:
+        found["lxc_disk_gb"] = int(disk[1]) * (1024 if disk[2] == "T" else 1)
+    found["lxc_unprivileged"] = str(cfg.get("unprivileged", 0)) == "1"
+    return found
+
+
+def differs(want, default):
+    if isinstance(want, bool):
+        return want != (str(default).lower() in ("true", "yes", "1"))
+    return str(want) != str(default)
+
+
+# ---- ssh -----------------------------------------------------------------
+
+class Host:
+    def __init__(self, hostvars, user=None):
+        self.address = hostvars["ansible_host"]
+        self.user = user or hostvars.get("ansible_user", "deploy")
+        self.options = shlex.split(str(hostvars.get("ansible_ssh_common_args", "")))
+        if hostvars.get("ansible_port"):
+            self.options += ["-p", str(hostvars["ansible_port"])]
+        if hostvars.get("ansible_ssh_private_key_file"):
+            self.options += ["-i", os.path.expanduser(hostvars["ansible_ssh_private_key_file"])]
+        self.sudo = False
+
+    def sh(self, script, sudo=None):
+        """Runs a sh script without any prompt."""
+        sudo = self.sudo if sudo is None else sudo
+        command = ("sudo -n " if sudo else "") + "sh -c " + shlex.quote(script)
+        return run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", *self.options,
+                    f"{self.user}@{self.address}", command], stdin="")
+
+    def out(self, script, what):
+        proc = self.sh(script)
+        if proc.returncode:
+            raise Stop(f"{what} failed on {self.address}:\n{tail(proc, 5)}")
+        return proc.stdout
+
+
+def install_key_script(key):
+    key = shlex.quote(key)
+    return ('umask 077; f="$HOME/.ssh/authorized_keys"; mkdir -p "$HOME/.ssh" && touch "$f" || exit 1; '
+            f'grep -qxF {key} "$f" && exit 0; '
+            '[ -z "$(tail -c1 "$f")" ] || echo >> "$f"; '
+            f"printf '%s\\n' {key} >> \"$f\"")
+
+
+# ---- adopt host ----------------------------------------------------------
+
+def known_line(ip):
+    """(file, line number, text) of a line in the inventory with this address."""
+    for path in sorted(glob.glob(os.path.join(INFRA, "inventory", "[0-9]*"))):
+        with open(path, encoding="utf-8") as f:
+            for number, line in enumerate(f, 1):
+                if re.search(rf"ansible_host={re.escape(ip)}(?![0-9.])", line):
+                    return path, number, line.strip()
+    return None
+
+
+def plan_host(args, ip):
+    """Finds the guest and writes its inventory line. Returns the host name."""
+    guest, cfg, static = Proxmox().find(ip, args.vmid)
+    name, group, is_vm = guest.get("name", ""), args.group, guest["type"] == "qemu"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", name):
+        raise Stop(f"The guest name {name!r} cannot be an inventory name.")
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = os.path.join(tmp, "probe")
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write(f"[{group}]\nadopt-probe ansible_host={ip}\n")
+        inv = infra_inventory(probe)
+    if name in inv["_meta"]["hostvars"]:
+        raise Stop(f"{name} is in the inventory already, with another address.")
+    if is_vm != ("adopt-probe" in hosts_of(inv, "vms")):
+        raise Stop(f"{name} is {'a VM' if is_vm else 'an LXC'}, but the group {group} is for "
+                   f"{'LXCs' if is_vm else 'VMs'}. Use --group. docs/migration.md shows a group for VMs.")
+    defaults = inv["_meta"]["hostvars"]["adopt-probe"]
+    line = f"{name}  ansible_host={ip}  proxmox_node={guest['node']}  proxmox_vmid={guest['vmid']}"
+    line += "".join(f" {key}={value}" for key, value in sizes(guest, cfg).items() if differs(value, defaults.get(key)))
+
+    for path in sorted(glob.glob(os.path.join(INFRA, "inventory", "[0-9]*"))):
+        with open(path, encoding="utf-8", newline="") as f:
+            text = add_host_line(f.read(), group, line)
+        if text:
+            break
+    else:
+        raise Stop(f"No file in inventory/ has the group [{group}].")
+    print(f"\n{name}: {'VM' if is_vm else 'LXC'} {guest['vmid']} on {guest['node']}, {guest.get('status')}")
+    print(f"New line in {os.path.relpath(path, INFRA)}, group [{group}]:\n\n  {line}\n")
+    if not static:
+        print("NOTE: Proxmox does not set this address. Make sure that it never changes (DHCP reservation).")
+    if args.check:
+        return None
+    confirm(args, "Add this line?")
+    changes = Changes()
+    changes.write(path, text)
+    try:
+        if infra_inventory()["_meta"]["hostvars"].get(name, {}).get("ansible_host") != ip:
+            raise Stop("Ansible does not read the new line. The file is unchanged.")
+    except Stop:
+        changes.undo()
+        raise
+    return name
+
+
+def first_login(args, hostvars, name, is_vm):
+    """Makes sure that a user can log in with a key. Returns that user."""
+    key = hostvars["deploy_public_key"].strip()
+    if Host(hostvars, args.user).sh("true").returncode == 0:
+        return args.user
+    print(f"\nNo key opens {args.user}@{hostvars['ansible_host']} yet. ssh now asks for the password of "
+          f"{args.user}.\nIt goes to ssh only. The deploy key is then in the authorized_keys of {args.user}.")
+    confirm(args, "Continue?")
+    port = ["-p", str(hostvars["ansible_port"])] if hostvars.get("ansible_port") else []
+    # The user's own ssh settings here, with the host key check: this
+    # connection can carry a password.
+    proc = subprocess.run(["ssh", *port, f"{args.user}@{hostvars['ansible_host']}",
+                           "sh -c " + shlex.quote(install_key_script(key))])
+    if proc.returncode:
+        inside = "sh -c " + shlex.quote(install_key_script(key))
+        raise Stop(
+            f"The login as {args.user} did not work. Debian does not accept a root password over SSH by default.\n"
+            f"Use another account with sudo:  bin/adopt host {hostvars['ansible_host']} --user <name>\n"
+            + ("" if is_vm or "proxmox_vmid" not in hostvars else
+               f"Or, for an LXC, run this as root on {hostvars['proxmox_node']}, then run bin/adopt again:\n\n"
+               f"  pct exec {hostvars['proxmox_vmid']} -- {inside}\n")
+            + f"\nThe inventory line of {name} stays.")
+    if Host(hostvars, args.user).sh("true").returncode:
+        raise Stop("The key is installed, but ssh does not use its private half. Run ssh-add, then bin/adopt again.")
+    return args.user
+
+
+def adopt_host(args, ip):
+    if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
+        raise Stop(f"{ip!r} is not an IPv4 address.")
+    known = known_line(ip)
+    if known and known[2].startswith(("#", ";")):
+        raise Stop(f"{ip} is in {os.path.relpath(known[0], INFRA)}, line {known[1]}, as a comment. "
+                   "Remove the comment sign there.")
+    if known:
+        name = known[2].split()[0]
+        print(f"{name} is in the inventory already.")
+    else:
+        name = plan_host(args, ip)
+        if name is None:
+            return None
+    inv = infra_inventory()
+    hostvars = inv["_meta"]["hostvars"].get(name)
+    if not hostvars:
+        raise Stop(f"Ansible does not read the line of {name} in {os.path.relpath(known[0], INFRA)}.")
+    if "EXAMPLEKEY" in hostvars.get("deploy_public_key", "EXAMPLEKEY"):
+        raise Stop("Set deploy_public_key in inventory/group_vars/all.yml to your real public key, then run this again.")
+
+    deploy = Host(hostvars, hostvars.get("deploy_user", "deploy"))
+    ready = "sudo -n true" if hostvars.get("deploy_user_sudo") else "true"
+    if deploy.sh(ready).returncode == 0:
+        print(f"{deploy.user} can log in already.")
+        return name
+    if args.check:
+        print(f"{deploy.user} cannot log in yet. Without --check, adopt sets it up.")
+        return name
+    user = first_login(args, hostvars, name, name in hosts_of(inv, "vms"))
+    print(f"\nNow playbooks/bootstrap.yml: user {deploy.user} with the deploy key, {hostvars.get('deploy_root')}"
+          f"{', passwordless sudo' if hostvars.get('deploy_user_sudo') else ''}. It installs Python and sudo if "
+          "they are missing. Containers are not touched.")
+    confirm(args, "Continue?")
+    cmd = [tool("ansible-playbook"), "playbooks/bootstrap.yml", "--limit", name, "-e", f"ansible_user={user}"]
+    cmd += ["-e", "ansible_become=false"] if user == "root" else ["-e", "ansible_become=true", "--ask-become-pass"]
+    if subprocess.run(cmd, cwd=INFRA).returncode or deploy.sh(ready).returncode:
+        raise Stop(f"{deploy.user} cannot log in to {name} yet, see above. Fix it, then run bin/adopt again. "
+                   "The inventory line stays.")
+    print(f"\n{name} is adopted. Next:\n"
+          "  git diff                                the new inventory line, commit it\n"
+          f"  bin/adopt stack {name}   its Compose projects\n"
+          f"  bin/kickstart {name}     optional: base packages and security updates")
+    return name
+
+
+# ---- adopt stack ---------------------------------------------------------
+
+def parse_env(text):
+    """[(key, value as written)] of a .env file. Comments and empty lines are left out."""
+    found, lines, i = [], text.splitlines(), 0
+    while i < len(lines):
+        start, line = i + 1, lines[i]
+        i += 1
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = ENV_LINE.match(line)
+        if not match:
+            raise Stop(f".env, line {start}: not in the form KEY=value.")
+        key, value = match[1], match[2]
+        if value[:1] in QUOTED:
+            while not QUOTED[value[0]].match(value):    # a quoted value over several lines
+                if i == len(lines):
+                    raise Stop(f".env, line {start}: the quote of {key} has no end.")
+                value += "\n" + lines[i]
+                i += 1
+        found.append((key, value.rstrip()))
+    return found
+
+
+def vault_names(stack, pairs):
+    """One variable name for each key that has a value."""
+    names, used = {}, set()
+    for key, value in pairs:
+        if not value or key in names:
+            continue
+        base = name = "vault_" + re.sub(r"[^a-z0-9]+", "_", f"{stack}_{key}".lower()).strip("_")
+        n = 2
+        while name in used:
+            name, n = f"{base}_{n}", n + 1
+        used.add(name)
+        names[key] = name
+    return names
+
+
+def add_stack(text, entry):
+    """host_vars with `entry` (a list of lines) in `stacks`, None if the file has another form."""
+    lines = text.splitlines(keepends=True)
+    at = [i for i, l in enumerate(lines) if re.match(r"stacks\s*:", l)]
+    if not at:
+        return text + ("" if not text or text.endswith("\n") else "\n") + ("\n" if text else "") \
+            + "stacks:\n" + "".join(f"  {l}\n" for l in entry)
+    match = re.fullmatch(r"stacks:[ \t]*(\[[ \t]*\])?([ \t]*(?:#.*)?)\r?\n?", lines[at[0]])
+    if len(at) > 1 or not match:
+        return None
+    indent = "  "
+    if not match[1]:
+        first = next((l for l in lines[at[0] + 1:] if l.strip() and not l.lstrip().startswith("#")), "")
+        indent = re.match(r"( *)- ", first)
+        if not indent:
+            return None
+        indent = indent[1]
+    lines[at[0]] = "stacks:" + match[2].rstrip() + "\n"
+    lines[at[0] + 1:at[0] + 1] = [f"{indent}{l}\n" for l in entry]
+    return "".join(lines)
+
+
+def plain_secrets(compose, config):
+    """[(line, what)] of values in the compose file that look like passwords."""
+    lines, found = compose.splitlines(), {}
+    for number, line in enumerate(lines, 1):
+        if URL_LOGIN.search(line):
+            found[number] = "a URL with a password"
+    for service in (config.get("services") or {}).values():
+        for key, value in (service.get("environment") or {}).items():
+            value = str(value or "")
+            if not SECRET_NAME.search(key) or len(value) < 4 or value.lower() in ("true", "false") or value[0] == "/":
+                continue
+            for number, line in enumerate(lines, 1):
+                if key in line and value in line and not line.lstrip().startswith("#"):
+                    found[number] = key
+    return sorted(found.items())
+
+
+def yaml_text(value):
+    return value if re.fullmatch(r"[A-Za-z0-9_./-]+", value) else json.dumps(value)
+
+
+def list_stacks(host, hostvars, name):
+    projects = json.loads(host.out("docker compose ls -a --format json", "docker compose ls") or "[]")
+    managed = {s.get("path", posixpath.join(hostvars.get("deploy_root", ""), s["name"]))
+               for s in (hostvars.get("stacks") or [])}
+    if not projects:
+        print(f"{name} has no Compose projects.")
+        return
+    print(f"Compose projects on {name}:\n")
+    for project in projects:
+        folder = posixpath.dirname(project["ConfigFiles"].split(",")[0])
+        print(f"  {project['Name']:<20} {folder:<40} {project['Status']}{'  (in the repo)' if folder in managed else ''}")
+    print(f"\nTake one over:  bin/adopt stack {name} <folder>")
+
+
+def read_stack(host, folder):
+    """Everything adopt needs from the host. Changes nothing there."""
+    q = shlex.quote
+    owner = host.sh(f"cd {q(folder)} && {{ [ ! -e .env ] || [ -r .env ]; }} && stat -c %U .", sudo=False)
+    if owner.returncode or owner.stdout.strip() != host.user:
+        host.sudo = True
+        if host.sh("true").returncode:
+            raise Stop(f"{folder} does not belong to {host.user}, and {host.user} has no passwordless sudo.")
+        if host.sh(f"test -d {q(folder)}").returncode:
+            raise Stop(f"{folder} is not a folder on {host.address}.")
+
+    label = "com.docker.compose."
+    fields = "|".join('{{.Label "%s%s"}}' % (label, l) for l in ("project", "project.config_files", "service", "oneoff"))
+    rows = [r.split("|") for r in host.out(
+        f"docker ps -a --filter {q('label=' + label + 'project.working_dir=' + folder)} --format {q(fields)}",
+        "docker ps").splitlines() if r]
+    rows = [r for r in rows if r[3].lower() != "true"]
+    if not rows:
+        raise Stop(f"No container was started from {folder}. `bin/adopt stack <host>` lists the folders.")
+    if len({(r[0], r[1]) for r in rows}) > 1:
+        raise Stop(f"The containers of {folder} come from different projects or files. "
+                   "Run `docker compose up -d` there first, then try again.")
+    project, files = rows[0][0], rows[0][1].split(",")
+    if len(files) > 1:
+        raise Stop("This stack uses more than one compose file, and a deploy ships one:\n  " + "\n  ".join(files)
+                   + "\nMerge them into docker-compose.yml first.")
+    if posixpath.dirname(files[0]) != folder:
+        raise Stop(f"The compose file is not in {folder}: {files[0]}")
+
+    compose = host.out(f"cat {q(files[0])}", "Reading the compose file")
+    config = json.loads(host.out(f"cd {q(folder)} && docker compose -f {q(files[0])} config --format json",
+                                 "docker compose config"))
+    if config.get("name") != project:
+        raise Stop(f"The project is called {project}, but a deploy would call it {config.get('name')} and start with "
+                   f"new, empty volumes.\nWrite `name: {project}` at the top of {files[0]}, then try again.")
+    orphans = {r[2] for r in rows} - set(config.get("services") or {})
+    if orphans:
+        raise Stop("These containers are not in the compose file, and a deploy would remove them: "
+                   + ", ".join(sorted(orphans)))
+    env = None
+    if host.sh(f"test -e {q(folder + '/.env')}").returncode == 0:
+        env = host.out(f"cat {q(folder + '/.env')}", "Reading .env")
+    owners = host.out(f"cd {q(folder)} && stat -c %U {q(files[0])} $(test -e .env && echo .env)", "stat").split()
+    return {"file": posixpath.basename(files[0]), "compose": compose, "config": config, "env": env,
+            "containers": len(rows), "become": host.sudo or any(o != host.user for o in owners)}
+
+
+def encrypt(names, pairs):
+    """The vault file: one !vault value for each key, like the other vault files of deploy."""
+    values = dict(pairs)
+
+    def one(key):
+        # The value goes in on stdin: arguments are visible in the process list.
+        proc = run([tool("ansible-vault"), "encrypt_string", *vault_args(), "--stdin-name", names[key]],
+                   cwd=DEPLOY, stdin=values[key])
+        if proc.returncode or "!vault" not in proc.stdout:
+            raise Stop(f"ansible-vault could not encrypt {key}:\n{proc.stderr.strip()}")
+        return proc.stdout.rstrip() + "\n"
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        return "---\n" + "".join(pool.map(one, names))
+
+
+def check_env(name, compose_dir, pairs):
+    """env.j2 must give the values that are on the host now."""
+    with tempfile.TemporaryDirectory() as tmp:    # mode 0700
+        target = os.path.join(tmp, "env")
+        proc = run([tool("ansible"), name, *[a for s in deploy_sources() for a in ("-i", s)], *vault_args(),
+                    "-c", "local", "-e", json.dumps({"ansible_python_interpreter": sys.executable,
+                                                     "ansible_become": False}),
+                    "-m", "ansible.builtin.template",
+                    "-a", json.dumps({"src": os.path.join(compose_dir, "env.j2"), "dest": target, "mode": "0600"})],
+                   cwd=DEPLOY)
+        if proc.returncode or not os.path.exists(target):
+            raise Stop("env.j2 does not render:\n" + tail(proc))
+        with open(target, encoding="utf-8") as f:
+            rendered = dict(parse_env(f.read()))
+    wrong = [k for k, v in dict(pairs).items() if rendered.get(k) != v]
+    if wrong:
+        raise Stop("These values would change on the way through the vault: " + ", ".join(wrong)
+                   + ".\nA value with {{ or {% needs an env.j2 written by hand.")
+
+
+def playbook(name, book, *more):
+    return run([tool("ansible-playbook"), *[a for s in deploy_sources() for a in ("-i", s)], *vault_args(),
+                f"playbooks/{book}", "--limit", name, *more], cwd=DEPLOY)
+
+
+def dry_run(name, stack, data):
+    """One sentence on what the first deploy does to the containers."""
+    recreated = f"The first deploy recreates {data['containers']} container(s), a short downtime. The volumes stay."
+    if data["file"] != "docker-compose.yml":
+        return f"{recreated}\nReason: the file is {data['file']} now, and becomes docker-compose.yml. " \
+               f"Delete {data['file']} on the host after the deploy."
+    proc = playbook(name, "deploy.yml", "--check", "-e", f"stack_filter={stack}")
+    if proc.returncode:
+        return "The dry run of the deploy failed. Fix this before you deploy:\n" + tail(proc, 20)
+    changed = re.findall(r"^TASK \[docker_stack : [^|\n]*\| ([^\]\n]+)\][^\n]*\n(?:(?!TASK ).*\n)*?changed: ",
+                         proc.stdout, re.M)
+    if any(task.startswith(("Copy docker-compose.yml", "Pull if needed")) for task in changed):
+        return recreated + "\nReason: the deploy changes the compose file, its mode or a container setting."
+    return "The first deploy leaves the containers as they are."
+
+
+def adopt_stack(args, name, folder=None):
+    if not os.path.isdir(os.path.join(DEPLOY, "inventory")):
+        raise Stop(f"The deploy repo must be next to this one: {DEPLOY}")
+    inv = inventory(deploy_sources(), DEPLOY, vault_args())
+    hostvars = inv["_meta"]["hostvars"].get(name)
+    if not hostvars or "ansible_host" not in hostvars:
+        raise Stop(f"{name} is not in the inventory. Start with:  bin/adopt host <ip>")
+    host = Host(hostvars)
+    if host.sh("true").returncode:
+        raise Stop(f"{host.user} cannot log in to {name}. Start with:  bin/adopt host {hostvars['ansible_host']}")
+    if not folder:
+        return list_stacks(host, hostvars, name)
+
+    if not folder.startswith("/"):
+        raise Stop("Give the full path of the stack folder, for example /srv/immich.")
+    folder = posixpath.normpath(folder)
+    stack = posixpath.basename(folder)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", stack):
+        raise Stop(f"{stack!r} cannot be a stack name.")
+    if stack in [s["name"] for s in (hostvars.get("stacks") or []) + (hostvars.get("git_stacks") or [])]:
+        raise Stop(f"{name} has a stack {stack} in the repo already.")
+    if name not in hosts_of(inv, "managed"):
+        raise Stop(f"{name} is not in the group `managed`, so nothing would deploy it. "
+                   "See inventory/99-organisational_groups.")
+
+    data = read_stack(host, folder)
+    pairs = parse_env(data["env"] or "")
+    names = vault_names(stack, pairs)
+    group = "staging" if name in hosts_of(inv, "staging") else "production"
+    compose_dir = os.path.join(DEPLOY, "compose", stack)
+    vault_file = os.path.join(DEPLOY, "inventory", "group_vars", group,
+                              f"vault_{re.sub(r'[^a-z0-9]+', '_', stack.lower())}.yml")
+    vars_file = os.path.join(DEPLOY, "inventory", "host_vars", f"{name}.yml")
+    entry = [f"- name: {yaml_text(stack)}", f"  compose_src: {yaml_text('compose/' + stack)}",
+             f"  path: {yaml_text(folder)}"]
+    entry += ["  become: true"] if data["become"] else []
+    entry += ["  env_vault: true"] if pairs else []
+
+    if os.path.exists(compose_dir):
+        raise Stop(f"{compose_dir} exists already. Two hosts can share it: add the stack to {vars_file} by hand:\n\n  "
+                   + "\n  ".join(entry))
+    if names and os.path.exists(vault_file):
+        raise Stop(f"{vault_file} exists already.")
+    taken = sorted(set(names.values()) & set(hostvars))
+    if taken:
+        raise Stop("These variables exist already: " + ", ".join(taken))
+    if names and not vault_args():
+        raise Stop("deploy/.vault_pass.txt is missing. Create it once and store a copy in a password manager:\n\n"
+                   f"  (umask 077; openssl rand -base64 24 > {shlex.quote(os.path.join(DEPLOY, '.vault_pass.txt'))})")
+    old_vars = ""
+    if os.path.exists(vars_file):
+        with open(vars_file, encoding="utf-8", newline="") as f:
+            old_vars = f.read()
+    new_vars = add_stack(old_vars or f"---\n# Stacks of {name}, see HOSTNAME.yml.example.\n", entry)
+    if new_vars is None or os.path.isdir(vars_file[:-4]):
+        raise Stop(f"adopt cannot add to `stacks` of {name} in its present form. Add this by hand:\n\n  "
+                   + "\n  ".join(entry))
+
+    relative = lambda path: os.path.relpath(path, os.path.dirname(DEPLOY))
+    print(f"\n{stack} on {name}: {folder}, {data['containers']} container(s)\n")
+    print(f"  new      {relative(compose_dir)}/docker-compose.yml")
+    if pairs:
+        print(f"  new      {relative(compose_dir)}/env.j2, {len(dict(pairs))} key(s) without their values")
+    if names:
+        print(f"  new      {relative(vault_file)}, {len(names)} encrypted value(s)")
+    print(f"  {'add to ' if old_vars else 'new    '}  {relative(vars_file)}\n\n    " + "\n    ".join(entry))
+    secrets = plain_secrets(data["compose"], data["config"])
+    if secrets:
+        print(f"\nWARNING: {data['file']} has values that look like passwords. They are NOT encrypted:")
+        for number, what in secrets:
+            print(f"  line {number}: {what}")
+        print("Move them to .env on the host before you commit the file. This check cannot find every password.")
+    if args.check:
+        return None
+    confirm(args, "Write these files?")
+
+    changes = Changes()
+    try:
+        changes.write(os.path.join(compose_dir, "docker-compose.yml"), data["compose"], new=True)
+        if pairs:
+            changes.write(os.path.join(compose_dir, "env.j2"), "".join(
+                f"{key}={{{{ {names[key]} }}}}\n" if value else f"{key}=\n" for key, value in dict(pairs).items()),
+                new=True)
+        if names:
+            changes.write(vault_file, encrypt(names, pairs), new=True, mode=0o600)
+        changes.write(vars_file, new_vars)
+        after = inventory(deploy_sources(), DEPLOY, vault_args())["_meta"]["hostvars"][name]
+        if sorted(s["name"] for s in after.get("stacks") or []) != \
+                sorted([s["name"] for s in hostvars.get("stacks") or []] + [stack]):
+            raise Stop(f"Ansible does not read the new entry in {vars_file}.")
+        if pairs:
+            check_env(name, compose_dir, pairs)
+        proc = playbook(name, "preflight.yml")
+        if proc.returncode:
+            raise Stop("playbooks/preflight.yml of deploy failed:\n" + tail(proc, 20))
+    except BaseException:
+        changes.undo()
+        print("\nadopt removed its files again.", file=sys.stderr)
+        raise
+
+    print(f"\nWritten and checked. {dry_run(name, stack, data)}")
+    if data["become"]:
+        print(f"The deploy makes root the owner of {folder}, with mode 0750.")
+    print("Only docker-compose.yml and the values of .env are in the repo. All other files stay on the host only.")
+    if names and shutil.which("git") and run(["git", "check-ignore", "-q", vault_file], cwd=DEPLOY).returncode == 0:
+        print(f"Git ignores {relative(vault_file)}. A pipeline needs it: in a private repo, add it with git add -f.")
+    print("\nNext: review with git status and git diff, then commit. A merge to main deploys the stack.")
+    return None
+
+
+# ---- command line --------------------------------------------------------
+
+def ask(question):
+    try:
+        return input(question).strip()
+    except EOFError:
+        return ""
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="bin/adopt", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter, usage=argparse.SUPPRESS)
+    parser.add_argument("what", nargs="?", choices=["host", "stack"], help=argparse.SUPPRESS)
+    parser.add_argument("target", nargs="?", help=argparse.SUPPRESS)
+    parser.add_argument("folder", nargs="?", help=argparse.SUPPRESS)
+    for flag in ("--check", "--yes"):
+        parser.add_argument(flag, action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--group", default="services_apps", help=argparse.SUPPRESS)
+    parser.add_argument("--vmid", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--user", default="root", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    try:
+        if args.what == "stack":
+            adopt_stack(args, args.target or ask("Host name in the inventory: "), args.folder)
+        elif args.what == "host":
+            adopt_host(args, args.target or ask("IP address of the host: "))
+        else:
+            name = adopt_host(args, ask("IP address of the host: "))
+            if name:
+                adopt_stack(args, name)
+                while folder := ask("\nStack folder on the host (empty to finish): "):
+                    try:
+                        adopt_stack(args, name, folder)
+                    except Stop as e:
+                        print(e, file=sys.stderr)
+    except Stop as e:
+        print(e, file=sys.stderr)
+        return 1
+    except UnicodeDecodeError:
+        print("A file on the host is not UTF-8 text. Convert it first.", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=sys.stderr)
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -4,8 +4,8 @@
 |---|---|
 | Status | Accepted |
 | Date | 2026-12-03 |
-| Related | [ADR 0002](0002-no-setup-wizard.md) |
-| Guide | [Design decisions](../wiki/design-decisions.md), "History" |
+| Related | [ADR 0002](0002-no-setup-wizard.md), [ADR 0010](0010-adopt-command.md) |
+| Guide | [Move a running homelab into this repo](../migration.md) |
 
 ## Context
 

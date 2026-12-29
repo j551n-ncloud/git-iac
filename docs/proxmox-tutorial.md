@@ -415,6 +415,8 @@ table: [`build/README.md`](../build/README.md#cve-scanning).
 
 ## 6. App hosts
 
+For a host or a stack that already runs, use `bin/adopt` and the [migration guide](migration.md).
+
 Add them to `[services_apps]` in `inventory/02-services` and kickstart each:
 
 ```
