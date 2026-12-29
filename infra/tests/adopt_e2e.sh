@@ -19,12 +19,14 @@ die() { echo "FAIL: $*" >&2; exit 1; }
 
 echo "== a host with a root password and no key"
 export HOME=/root
-mkdir -p /root/.ssh /run/sshd /etc/ssh/sshd_config.d
+mkdir -p /root/.ssh /etc/ssh/sshd_config.d
 rm -f /root/.ssh/authorized_keys
 echo 'root:one-time-pw' | chpasswd
 printf 'PermitRootLogin yes\nPasswordAuthentication yes\n' > /etc/ssh/sshd_config.d/00-adopt-test.conf
 ssh-keygen -A >/dev/null
+systemctl stop ssh.socket ssh.service 2>/dev/null || true
 pkill -x sshd || true
+mkdir -p /run/sshd    # systemd removes it with the service
 /usr/sbin/sshd -p 22
 sleep 1
 ssh-keyscan 127.0.0.1 2>/dev/null > /root/.ssh/known_hosts
