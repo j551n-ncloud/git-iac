@@ -62,11 +62,16 @@ xargs_excl=(); for e in "${excl[@]}"; do xargs_excl+=(--exclude-file "$e"); done
 b=$?
 [ $b -eq 0 ] || { log "backup exit $b"; rc=1; }
 
-# 5. Retention, Sundays.
+# 5. Retention, Sundays. Only after a clean run: a snapshot with a failed dump
+# must not push out an older good one. A skipped prune waits for the next Sunday.
 if [ "$(date +%u)" = 7 ] || [ "${FORCE_PRUNE:-0}" = 1 ]; then
-  "${R[@]}" forget --prune --host {{ inventory_hostname | lower }} \
-    --keep-daily {{ restic_backup_keep_daily }} --keep-weekly {{ restic_backup_keep_weekly }} --keep-monthly {{ restic_backup_keep_monthly }} \
-    || { log "forget/prune FAILED"; rc=1; }
+  if [ $rc -eq 0 ]; then
+    "${R[@]}" forget --prune --host {{ inventory_hostname | lower }} \
+      --keep-daily {{ restic_backup_keep_daily }} --keep-weekly {{ restic_backup_keep_weekly }} --keep-monthly {{ restic_backup_keep_monthly }} \
+      || { log "forget/prune FAILED"; rc=1; }
+  else
+    log "forget/prune skipped, this run had failures"
+  fi
 fi
 
 # 6. Read back part of the data on the 1st, to catch silent corruption.

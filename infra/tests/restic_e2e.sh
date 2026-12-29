@@ -92,6 +92,13 @@ for day in $(seq -w 1 20); do
 done
 old=$(restic snapshots --host ci-test --json | python3 -c 'import json,sys; print(sum(s["time"].startswith("2026-01") for s in json.load(sys.stdin)))')
 [ "$old" = 20 ] || fail "expected 20 old snapshots before the prune, got $old"
+# a run with a failed hook must not prune
+printf '#!/bin/bash\nexit 1\n' > "$T/stacks/app/backup-pre.sh"
+if FORCE_PRUNE=1 /usr/local/sbin/restic-backup >/dev/null; then fail "a failed hook should exit 1"; fi
+rm "$T/stacks/app/backup-pre.sh"
+old=$(restic snapshots --host ci-test --json | python3 -c 'import json,sys; print(sum(s["time"].startswith("2026-01") for s in json.load(sys.stdin)))')
+[ "$old" = 20 ] || fail "a failed run pruned: $old of 20 old snapshots left"
+pass "failed run: no prune"
 FORCE_PRUNE=1 /usr/local/sbin/restic-backup >/dev/null || fail "backup with FORCE_PRUNE failed"
 n=$(snapshots)
 [ "$n" = 9 ] || fail "expected 9 snapshots after the prune, got $n"

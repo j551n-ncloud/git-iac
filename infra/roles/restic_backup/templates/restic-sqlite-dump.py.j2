@@ -6,7 +6,8 @@
 # snapshot never depends on a .db caught mid-write. Copies go to
 # {{ restic_backup_sqlite_dir }}/<original path>; restore from there, not from
 # the live file next to it. Paths matching an exclude pattern are skipped.
-# Exit 1 if any database could not be copied.
+# Exit 1 if any database could not be copied. A database that is still there
+# but cannot be read keeps its last good copy; only a deleted one loses it.
 import fnmatch, os, sqlite3, sys
 
 ROOTS = {{ restic_backup_paths | to_json }}
@@ -28,11 +29,23 @@ def excluded(p):
     return any(fnmatch.fnmatch(p, pat) or p.startswith(pat.rstrip("/") + "/") for pat in patterns)
 
 failed, done, seen = 0, 0, set()
+unread = []  # copies of everything below a folder that could not be listed
+
+def fail(src, why):
+    global failed
+    failed += 1
+    print(f"sqlite-dump FAILED {src}: {why}", file=sys.stderr)
+
+def walk_error(e):
+    if not isinstance(e, FileNotFoundError):  # deleted while we walk: fine
+        unread.append(OUT + e.filename.rstrip("/") + "/")
+        fail(e.filename, e)
+
 for root in ROOTS:
     if not os.path.isdir(root):
         continue
     dev = os.stat(root).st_dev
-    for d, dirs, files in os.walk(root):
+    for d, dirs, files in os.walk(root, onerror=walk_error):
         dirs[:] = [x for x in dirs
                    if os.path.join(d, x) != OUT
                    and not excluded(os.path.join(d, x))
@@ -41,13 +54,21 @@ for root in ROOTS:
             src = os.path.join(d, f)
             if not f.endswith(EXTS) or excluded(src) or os.path.islink(src):
                 continue
+            dst = OUT + src
             try:
                 with open(src, "rb") as fh:
-                    if fh.read(16) != MAGIC:
-                        continue
-            except OSError:
+                    is_db = fh.read(16) == MAGIC
+            except FileNotFoundError:
                 continue
-            dst = OUT + src
+            except OSError as e:
+                seen.add(dst)
+                fail(src, e)
+                continue
+            if not is_db:
+                if os.path.exists(dst):  # it was a database on an earlier run
+                    seen.add(dst)
+                    fail(src, f"no longer a SQLite file, kept the last good copy (delete {dst} if that is intended)")
+                continue
             seen.add(dst)
             os.makedirs(os.path.dirname(dst), mode=0o700, exist_ok=True)
             tmp = dst + ".tmp"
@@ -62,8 +83,7 @@ for root in ROOTS:
                 os.replace(tmp, dst)
                 done += 1
             except Exception as e:
-                failed += 1
-                print(f"sqlite-dump FAILED {src}: {e}", file=sys.stderr)
+                fail(src, e)
                 try:
                     os.remove(tmp)
                 except OSError:
@@ -73,7 +93,7 @@ for root in ROOTS:
 for d, _, files in os.walk(OUT):
     for f in files:
         p = os.path.join(d, f)
-        if p not in seen:
+        if p not in seen and not p.startswith(tuple(unread)):
             os.remove(p)
 
 print(f"sqlite-dump: {done} copied, {failed} failed")
