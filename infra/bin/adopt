@@ -33,6 +33,7 @@ import os
 import posixpath
 import re
 import shlex
+import shutil
 import ssl
 import subprocess
 import sys
@@ -730,7 +731,7 @@ def adopt_stack(args, name, folder=None):
     if data["become"]:
         print(f"The deploy makes root the owner of {folder}, with mode 0750.")
     print("Only docker-compose.yml and the values of .env are in the repo. All other files stay on the host only.")
-    if names and run(["git", "check-ignore", "-q", vault_file], cwd=DEPLOY).returncode == 0:
+    if names and shutil.which("git") and run(["git", "check-ignore", "-q", vault_file], cwd=DEPLOY).returncode == 0:
         print(f"Git ignores {relative(vault_file)}. A pipeline needs it: in a private repo, add it with git add -f.")
     print("\nNext: review with git status and git diff, then commit. A merge to main deploys the stack.")
     return None

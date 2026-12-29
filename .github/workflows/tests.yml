@@ -61,7 +61,11 @@ jobs:
       - name: Ansible and the collections
         run: |
           sudo python3 -m pip install --quiet --break-system-packages ansible-core
-          sudo ansible-galaxy collection install -r infra/requirements.yml
-          sudo ansible-galaxy collection install -r deploy/requirements.yml
+          for repo in infra deploy; do    # Galaxy answers 503 now and then
+            for wait in 10 20 40 0; do
+              sudo ansible-galaxy collection install -r $repo/requirements.yml && break
+              [ $wait != 0 ] && sleep $wait || exit 1
+            done
+          done
       - name: adopt a host and two stacks, then deploy them
         run: sudo env ADOPT_E2E=throwaway bash infra/tests/adopt_e2e.sh
