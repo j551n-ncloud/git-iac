@@ -36,6 +36,8 @@ flowchart TD
 
 - The timer starts between 03:30 and 04:00 in the local time of the host.
 - If a hook fails, the backup continues. The run then reports a failure.
+- If a database file is damaged or cannot be read, the last good SQLite copy stays. The run then reports a failure.
+- The run deletes old snapshots only if all previous steps were successful.
 - A stack can ship `backup-pre.sh` and `backup-exclude` next to its compose file.
 - A change to these two files does not recreate the stack.
 

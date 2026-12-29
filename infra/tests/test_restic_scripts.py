@@ -101,6 +101,38 @@ class SqliteDump(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(os.path.exists(OUT + DATA + "/app/old.db"))
 
+    def test_a_damaged_header_fails_and_keeps_the_last_copy(self):
+        make_db(DATA + "/app/a.db", ["a"]).close()
+        self.run_dump()
+        with open(DATA + "/app/a.db", "r+b") as f:
+            f.write(b"\x00" * 100)
+        r = self.run_dump()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no longer a SQLite file", r.stderr)
+        self.assertEqual(rows(OUT + DATA + "/app/a.db"), ["a"])
+
+    def test_unreadable_file_and_folder_fail_and_keep_the_last_copies(self):
+        # root reads everything, so the errors are injected
+        make_db(DATA + "/app/a.db", ["a"]).close()
+        make_db(DATA + "/dir/sub/b.db", ["b"]).close()
+        make_db(DATA + "/gone/c.db", ["c"]).close()
+        self.run_dump()
+        shutil.rmtree(DATA + "/gone")
+        wrapper = (
+            "import builtins, os, runpy, sys\n"
+            "o, s = builtins.open, os.scandir\n"
+            "def bad(p): raise OSError(5, 'Input/output error', p)\n"
+            f"builtins.open = lambda p, *a, **k: bad(p) if p == {DATA + '/app/a.db'!r} else o(p, *a, **k)\n"
+            f"os.scandir = lambda p='.': bad(p) if p == {DATA + '/dir'!r} else s(p)\n"
+            "sys.argv = sys.argv[1:]\n"
+            "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+        r = subprocess.run([sys.executable, "-c", wrapper, DUMP], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("0 copied, 2 failed", r.stdout)
+        self.assertEqual(rows(OUT + DATA + "/app/a.db"), ["a"])
+        self.assertEqual(rows(OUT + DATA + "/dir/sub/b.db"), ["b"])
+        self.assertFalse(os.path.exists(OUT + DATA + "/gone/c.db"))
+
     def test_does_not_copy_its_own_output(self):
         make_db(DATA + "/app/a.db", ["a"]).close()
         self.run_dump()
