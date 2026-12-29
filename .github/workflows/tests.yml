@@ -49,3 +49,19 @@ jobs:
           bash tests/restic_e2e.sh
           bash tests/luks_tang_e2e.sh
           shellcheck -e SC1091 /tmp/restic-ci/rendered/restic-backup.sh scripts/*.sh bin/kickstart tests/*.sh
+
+  # bin/adopt takes over this runner VM: real sshd, Docker, bootstrap and
+  # deploy, see the header of infra/tests/adopt_e2e.sh.
+  adopt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Ansible and the collections
+        run: |
+          sudo python3 -m pip install --quiet --break-system-packages ansible-core
+          sudo ansible-galaxy collection install -r infra/requirements.yml
+          sudo ansible-galaxy collection install -r deploy/requirements.yml
+      - name: adopt a host and two stacks, then deploy them
+        run: sudo env ADOPT_E2E=throwaway bash infra/tests/adopt_e2e.sh

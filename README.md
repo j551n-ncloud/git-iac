@@ -147,6 +147,8 @@ cd netboot && ansible-playbook playbooks/pve_install.yml -e node=<name>
 
 ## Usage
 
+To take over a host or a stack that already runs, use `infra/bin/adopt`. See the [migration guide](docs/migration.md).
+
 To add a service to a host:
 
 1. Put its compose file in `deploy/compose/myapp/docker-compose.yml`.
@@ -170,11 +172,12 @@ See the [reference](docs/wiki/reference.md) for more examples and all settings.
 | Page | Content |
 |---|---|
 | [Tutorial](docs/proxmox-tutorial.md) | The full setup procedure |
+| [Migration](docs/migration.md) | Move running hosts and stacks into the repo |
 | [Design decisions](docs/wiki/design-decisions.md) | Core concepts, reasons, trade-offs and history |
 | [Reference](docs/wiki/reference.md) | Files, schedule, extensions and registry settings |
 | [Backups](docs/wiki/backups.md) | Install, check and restore backups |
 | [What is verified](docs/wiki/verified.md) | The tested parts |
-| [Decision records](docs/adr) | ADR 0001 to 0009: backups, no setup wizard, Compose, deploys, CI limits, updates, image tags, GitLab, step by step adoption |
+| [Decision records](docs/adr) | ADR 0001 to 0010: backups, no setup wizard, Compose, deploys, CI limits, updates, image tags, GitLab, step by step adoption, the adopt command |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

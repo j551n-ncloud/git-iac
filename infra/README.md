@@ -61,6 +61,7 @@ flowchart TD
 |---|---|
 | `inventory/` | every Proxmox guest (`##-name` files, see `inventory/README.md`), groups, vmid/node and host settings (`host_vars/`) |
 | `bin/kickstart <host>` | **a new LXC or VM**: write its line into `inventory/0x-*`, then this creates it, bootstraps it and applies base (`playbooks/kickstart.yml`). It runs the doctor first and stops on a FAIL. `--check` previews, `--doctor` runs only the doctor, `bin/kickstart --free` suggests vmid, IP and node |
+| `bin/adopt` | **a host or a stack that already runs**: adds the inventory line, the deploy user, and the compose file and encrypted values in `deploy`. It does not restart or deploy. See the [migration guide](../docs/migration.md) |
 | `playbooks/doctor.yml` | read-only pre-flight per LXC, PASS/WARN/FAIL: vmid and name, feature flags an API token cannot set (with the `pct set` command for root), token rights, template, storage (snapshots, free space, over 85% full), bridge, free address (ping, ARP, inventory), groups against the deploy repo's stacks, node RAM. Only GET calls, safe in CI |
 | `scripts/proxmox-api-token.sh` | run as root on one Proxmox node: a minimal role, user and API token, prints the `.proxmox.json` template |
 | `playbooks/provision.yml` | creates LXCs and VMs the inventory has and Proxmox does not; compares existing ones, never changes them. Hosts in `[vms]` go through `roles/proxmox_vm` |
