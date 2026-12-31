@@ -5,7 +5,7 @@ A self-hosted GitLab CI pipeline runs them.
 
 - A service is one `docker-compose.yml` in `compose/<name>/`.
 - `inventory/host_vars/<host>.yml` lists the stacks of a host.
-- A compose change on `main` snapshots the target and deploys only that stack.
+- A change of a stack on `main` snapshots the target and deploys that stack. See [What a merge deploys](#what-a-merge-deploys).
 - Older snapshots are pruned after the deploy of that host succeeds. A failed deploy removes no snapshot.
 - The next deploy which succeeds keeps only the newest three again, whatever state they hold.
 - A host which keeps failing, or cannot be reached, gets one more snapshot per run. No limit applies until a deploy works.
@@ -28,7 +28,7 @@ flowchart TB
   end
 
   subgraph gitlab_srv["self-hosted GitLab (runs on tools)"]
-    repo["deploy repo\n.gitlab-ci.yml + ci-image/"]
+    repo["deploy repo\n.gitlab-ci.yml, .gitlab/ci/ + ci-image/"]
     runner["k3s-runner\nKubernetes executor, tag docker"]
     repo -->|triggers pipeline| runner
   end
@@ -66,6 +66,28 @@ flowchart TB
 | Check before deploying | `ansible-playbook -i inventory/ playbooks/preflight.yml --vault-password-file .vault_pass.txt` |
 | Add a secret | `ansible-vault encrypt_string --vault-password-file .vault_pass.txt` |
 | See the fleet | `ansible-playbook -i inventory/ playbooks/fleet_report.yml` |
+
+## What a merge deploys
+
+| Change | Result |
+|---|---|
+| `compose/<name>/` | Stack `<name>` deploys on each host which has it. Staging hosts are left out. |
+| New or changed entry in `stacks` or `git_stacks` | That stack deploys on that host. |
+| Other variable in `host_vars` | All stacks of that host deploy. |
+| Changed `host_vars` file that the script cannot read | All stacks of that host deploy. |
+| Removed stack entry | Nothing deploys. Nothing stops on the host. |
+| `roles/`, `playbooks/`, `inventory/group_vars/` | Nothing deploys because of these files. |
+| The inventory hosts file, for example a variable on a host line | Nothing deploys. The pipeline gives no note. |
+
+To roll out a change in `roles/`, `playbooks/` or `group_vars/`, run the manual `deploy` job.
+Stack changes in the same push still deploy automatically, with the new files.
+
+The deploy stops before it touches a host if `stack_filter` has an unknown name.
+A name is unknown if no host in scope has a stack with that name.
+Write `STACK_FILTER` without spaces. The manual job stops if it contains a space.
+
+The pipeline selects stacks and hosts as two separate lists.
+A stack on two hosts deploys on both if both hosts are in the list.
 
 ## Before you change anything in here
 

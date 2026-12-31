@@ -1,0 +1,115 @@
+---
+# --- validate ---------------------------------------------------------
+
+# Syntax only: no inventory hosts needed, no vault, no SSH. Note there
+# is no `--limit` here on purpose - `--limit` against a group with no
+# hosts is a hard error ("leaves us with no hosts to target"), which is
+# exactly how the previous version of this file failed every run.
+lint:
+  extends: .ansible_base
+  stage: validate
+  script:
+    - ansible-playbook -i inventory/ playbooks/deploy.yml --syntax-check
+    - ansible-playbook -i inventory/ playbooks/check_stack_filter.yml --syntax-check
+    - ansible-playbook -i inventory/ playbooks/bootstrap.yml --syntax-check
+    - ansible-playbook -i inventory/ playbooks/preflight.yml --syntax-check
+    - ansible-playbook -i inventory/ playbooks/fleet_report.yml --syntax-check
+    - ansible-inventory -i inventory/ --graph
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+# Unit tests for the scripts under scripts/. check_image_updates.py opens
+# merge requests that merge themselves and then redeploy a stack, with
+# nobody reading them, so what it calls "newer", "minor" and "nothing to
+# do" is pinned down in tests/. No network, no vault, no SSH: safe on any
+# pipeline. Python, requests and PyYAML are already in the ci-image.
+unit-tests:
+  stage: validate
+  image: ghcr.io/example-org/deploy-ci-image:latest
+  tags:
+    - docker
+  script:
+    - python3 -m unittest discover -s tests -v
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+# Validates every compose file in the repo actually parses. Runs in a
+# docker image purely for the compose binary - `docker compose config`
+# resolves and validates the file without contacting a daemon, so no
+# socket is mounted and this cannot touch anything.
+#
+# --no-interpolate on purpose: the ${VARS} in these files come from a
+# rendered .env that only exists on the target, and their values are
+# irrelevant to whether the file is well-formed.
+#
+# Verified to exit 1 on both malformed YAML and an unknown key, so this
+# is a real gate rather than a no-op.
+compose-lint:
+  stage: validate
+  image: docker:cli
+  tags:
+    - docker
+  script:
+    - |
+      fail=0
+      for f in compose/*/docker-compose.yml; do
+        if docker compose -f "$f" --project-directory "$(dirname "$f")" \
+             config -q --no-interpolate 2>/tmp/err; then
+          echo "ok    $f"
+        else
+          echo "FAIL  $f"
+          sed 's/^/        /' /tmp/err
+          fail=1
+        fi
+      done
+      exit $fail
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+# Secrets in commits: the commits of a merge request, the whole history on
+# main. Ignored files (.proxmox.json, .vault_pass.txt) are not in the clone.
+# The same job as in infra/.
+gitleaks:
+  stage: validate
+  image:
+    name: ghcr.io/gitleaks/gitleaks:v8.30.1
+    entrypoint: [""]
+  tags:
+    - docker
+  variables:
+    GIT_DEPTH: 0
+  script:
+    - |
+      if [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ]; then
+        gitleaks git --redact --no-banner --log-opts="$CI_MERGE_REQUEST_DIFF_BASE_SHA..$CI_COMMIT_SHA" .
+      else
+        gitleaks git --redact --no-banner .
+      fi
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+# Asserts the inventory and vars actually resolve and that every stack's
+# compose file and secret template are present and render. Catches the
+# silent class of failure where vars go missing and every host is
+# skipped while the run still exits 0.
+preflight:
+  extends: .ansible_vault
+  stage: validate
+  script:
+    - ansible-playbook -i inventory/ playbooks/preflight.yml --vault-password-file .vault_pass.txt
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'

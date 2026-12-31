@@ -19,7 +19,7 @@ flowchart TB
   end
 
   subgraph gitlab_srv["self-hosted GitLab (runs on tools-host)"]
-    repo["deploy repo\n.gitlab-ci.yml + ci-image/"]
+    repo["deploy repo\n.gitlab-ci.yml, .gitlab/ci/ + ci-image/"]
     runner["runner\nsingle runner, docker executor"]
     repo -->|triggers pipeline| runner
   end
@@ -110,7 +110,7 @@ sequenceDiagram
 
   You->>GitLab: git push main (or merge an MR)
   GitLab->>Runner: validate stage: lint, compose-lint, preflight, detect-changes
-  Runner->>Runner: detect-changes computes AUTO_STACKS from changed compose/ paths
+  Runner->>Runner: detect-changes computes AUTO_STACKS from compose/ and host_vars changes
   alt AUTO_STACKS is empty
     Runner-->>GitLab: auto-deploy exits early, nothing to do
   else AUTO_STACKS has stacks
@@ -138,6 +138,7 @@ flowchart TD
   subgraph validate["validate — every push + every MR"]
     lint[lint: playbook syntax-check]
     complint["compose-lint: docker compose config\non every compose/*/docker-compose.yml"]
+    leaks["gitleaks: no secrets in the commits"]
     preflight["preflight: real inventory load,\nvault decrypt, every invariant checked"]
     detect["detect-changes: diff since last push\n-> AUTO_STACKS / AUTO_HOSTS"]
   end
@@ -161,7 +162,7 @@ flowchart TD
   class manual,freport manualjob
 ```
 
-Every job outside `check` (`lint`, `compose-lint`, `preflight`,
+Every job outside `check` (`lint`, `compose-lint`, `gitleaks`, `preflight`,
 `detect-changes`, `deploy`, `auto-deploy`) carries a
 `$CI_PIPELINE_SOURCE == "schedule"` -> `when: never` guard first in its
 `rules:`, so the daily image-check schedule (or any future one) can

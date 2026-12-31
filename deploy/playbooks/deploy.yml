@@ -1,4 +1,7 @@
 ---
+# Fails on a misspelled stack_filter before anything is touched.
+- import_playbook: check_stack_filter.yml
+
 # Snapshot every target before touching it. Its own play, on purpose:
 # every host in scope is snapshotted and verified before the first
 # container anywhere is recreated, so a storage backend that cannot

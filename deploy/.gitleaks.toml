@@ -1,0 +1,14 @@
+# gitleaks (job in .gitlab/ci/validate.yml): the default rules, with one
+# exception. generic-api-key can read an image such as
+# "valkey/valkey:7.2.14-alpine" as a key with a value. That fails the scan
+# of main, or a merge request which bumps such an image.
+# The exception is for that rule only, and for a line with nothing but the
+# image reference. A token in such a line, or a comment after it, is found.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "a line which is only an image reference is no secret"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = ['''^\s*image:\s+["']?[A-Za-z0-9._/:@${}-]+["']?\s*$''']

@@ -10,11 +10,10 @@ live only in someone's head.
 - [ ] **Second GitLab Runner.** Still one runner, so jobs queue one at
       a time. Needs its own host (not one this pipeline deploys to -
       see `.gitlab-ci.yml`'s runner-placement warning).
-- [ ] **Smart deploy scoping.** `detect-changes` still blocks the whole
-      fleet on any `group_vars/`-prefixed change (including a
-      `vault.yml.example` comment edit) and silently deploys nothing on
-      a `host_vars/`-only change. Vault key-diffing + `env.j2`
-      cross-reference would fix this properly; not started.
+- [ ] **Smart deploy scoping.** A change of `roles/`, `playbooks/` or
+      `group_vars/` does not deploy by itself. A person runs the manual
+      `deploy` job. Vault key-diffing + `env.j2` cross-reference would
+      find the affected stacks of a `group_vars/` change. Not started.
 - [ ] **Verify the apps, not just the pipeline.** A green healthcheck
       isn't the same as a real login/functional check - worth a
       post-deploy smoke-test job per stack eventually.

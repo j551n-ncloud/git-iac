@@ -1,0 +1,195 @@
+---
+# Works out what changed since the last successful auto-deploy, so
+# auto-deploy can touch only the affected stacks instead of recreating
+# the whole fleet. What counts as a changed stack (compose/, host_vars,
+# and why roles/, playbooks/ and group_vars/ count for none) is in
+# scripts/detect_changes.py.
+#
+# Emits a dotenv artifact with AUTO_STACKS and AUTO_HOSTS, which GitLab
+# injects as variables into the auto-deploy job below. Both are empty
+# when nothing deployable changed, and auto-deploy exits early on that.
+#
+# GIT_DEPTH: 0 because the default shallow clone (20 commits) will not
+# contain CI_COMMIT_BEFORE_SHA after a quiet week, and `git diff`
+# against a commit the clone lacks fails rather than falling back.
+detect-changes:
+  extends: .ansible_vault
+  stage: validate
+  variables:
+    GIT_DEPTH: 0
+  script:
+    # git is baked into the ci-image (see .ansible_base) - no install
+    # step needed here any more.
+    - |
+      set -eu
+      # Diff from the last commit auto-deploy succeeded on, so a push
+      # whose pipeline was auto-canceled or failed still gets deployed
+      # by the next one (see scripts/last_deployed_sha.py). Only used if
+      # it is an ancestor of this commit, which a force push can break.
+      base="$(python3 scripts/last_deployed_sha.py)"
+      if [ -n "$base" ] && ! git merge-base --is-ancestor "$base" "$CI_COMMIT_SHA" 2>/dev/null; then
+        echo "last deployed $base is not an ancestor of this commit - ignoring it."
+        base=""
+      fi
+      # Otherwise the old per-push range. CI_COMMIT_BEFORE_SHA is
+      # all-zeros on the first push to a branch, and stale after a force
+      # push. Fall back to the commit's own parent, which is what "what
+      # did this push change" means anyway.
+      [ -n "$base" ] || base="${CI_COMMIT_BEFORE_SHA:-}"
+      case "$base" in
+        ''|0000000000000000000000000000000000000000) base="" ;;
+      esac
+      if [ -n "$base" ] && git cat-file -e "${base}^{commit}" 2>/dev/null; then
+        range="${base}..${CI_COMMIT_SHA}"
+      else
+        range="${CI_COMMIT_SHA}~1..${CI_COMMIT_SHA}"
+      fi
+      echo "diff range: $range"
+      # --no-renames: a file moved out of compose/a/ changes a as well.
+      # core.quotePath=false: git prints a name such as ü.conf in quotes
+      # by default, and no path rule matches a quoted name.
+      git -c core.quotePath=false diff --name-only --no-renames "$range" > changed.txt
+      sed 's/^/  /' changed.txt
+      # Handed over in a file so the next block doesn't depend on
+      # this one's shell variables.
+      printf '%s' "${range%%..*}" > diff_base.txt
+    # The stack -> host mapping comes from the inventory itself rather
+    # than a second hand-maintained list. The script's stdout is the
+    # dotenv file, its notes go to stderr and so into this log.
+    - |
+      set -eu
+      ansible-inventory -i inventory/ --list \
+        --vault-password-file .vault_pass.txt > inventory.json
+      python3 scripts/detect_changes.py --base "$(cat diff_base.txt)" \
+        --changed changed.txt --inventory inventory.json > deploy.env
+      cat deploy.env
+  artifacts:
+    reports:
+      dotenv: deploy.env
+    expire_in: 1 week
+  # Push only. A pipeline started by hand or via the API has
+  # CI_COMMIT_BEFORE_SHA all-zeros, so the fallback above would diff
+  # HEAD~1..HEAD and auto-deploy would redeploy the last commit's stacks,
+  # taking (and pruning) a snapshot for nothing. Merged MRs are pushes.
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
+
+# --- deploy -----------------------------------------------------------
+
+# Manual and explicitly scoped. DEPLOY_LIMIT and STACK_FILTER are meant
+# to be set when triggering the job (Run pipeline > Variables, or edit
+# them here for a one-off):
+#
+#   DEPLOY_LIMIT=host-a STACK_FILTER=homepage   one stack, one host
+#   DEPLOY_LIMIT=host-b                          every stack on one host
+#   DEPLOY_LIMIT=managed:!staging                every managed stack (default)
+#   DEPLOY_LIMIT=staging-x                       a staging host, only by name
+#
+# Use `managed`, not `production`: a play connects to and gathers facts
+# on every host in scope, and several production hosts have no stacks
+# and are not bootstrapped, so targeting the whole group fails on
+# unreachable hosts for no benefit. inventory/hosts.ini defines
+# [managed], and preflight asserts it matches the hosts with stacks.
+#
+# Deploying a whole group at once recreates every managed container on
+# every host in it. That is rarely what you want - prefer narrowing it.
+#
+# resource_group serialises deploys so two pipelines can't run Ansible
+# against the same hosts concurrently and race docker compose.
+deploy:
+  extends: .ansible_deploy
+  stage: deploy
+  environment:
+    name: production
+  resource_group: production
+  variables:
+    DEPLOY_LIMIT: "managed:!staging"
+    STACK_FILTER: ""
+  script:
+    # `-e key=value` is split at spaces: "ghost, homepage" would arrive as
+    # "ghost," and deploy only ghost, with a green job. --limit is one
+    # argument and Ansible strips its parts, so DEPLOY_LIMIT needs no check.
+    - |
+      case "$STACK_FILTER" in
+        *[[:space:]]*)
+          echo "STACK_FILTER='$STACK_FILTER' contains whitespace." >&2
+          echo "Write the names with commas only, for example: ghost,homepage" >&2
+          exit 1
+          ;;
+      esac
+    - !reference [.proxmox_creds, script]
+    - |
+      echo "limit=$DEPLOY_LIMIT stack_filter=${STACK_FILTER:-<all>} forbidden=$FORBIDDEN_STACKS"
+      ansible-playbook -i inventory/ \
+        --limit "$DEPLOY_LIMIT" \
+        playbooks/deploy.yml \
+        -e "stack_filter=$STACK_FILTER" \
+        -e "forbidden_stacks=$FORBIDDEN_STACKS" \
+        -e snapshot_before_deploy=true \
+        -e @.proxmox.json \
+        --vault-password-file .vault_pass.txt
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: manual
+  # No `needs:` on a staging job. Staging is by hand: deploy the branch
+  # with --limit <staging host> before merging. The default limit and
+  # auto-deploy leave the staging group out, so a stopped or deleted
+  # staging LXC can't fail a prod run.
+  needs:
+    - lint
+    - unit-tests
+    - compose-lint
+    - preflight
+
+# Automatic counterpart to the job above: runs on every push to the
+# default branch and deploys ONLY the stacks which changed since its
+# last successful run, as worked out by detect-changes. A README-only
+# commit deploys nothing. A change to roles/, playbooks/ or group_vars/
+# is not rolled out by itself: run the manual job for that.
+#
+# Same resource_group as the manual job, so the two serialise against
+# each other and cannot race docker compose on the same host.
+#
+# Deliberately NOT `when: manual`. That is the point of this job - but
+# it also means a bad compose file on main reaches production without a
+# human in the loop, which is why lint, compose-lint and preflight are
+# all in `needs` and why every target is snapshotted first.
+auto-deploy:
+  extends: .ansible_deploy
+  stage: deploy
+  environment:
+    name: production
+  resource_group: production
+  script:
+    - |
+      set -eu
+      if [ -z "${AUTO_STACKS:-}" ]; then
+        echo "no deployable stack changes in this push - nothing to do."
+        exit 0
+      fi
+    - !reference [.proxmox_creds, script]
+    - |
+      echo "limit=$AUTO_HOSTS stack_filter=$AUTO_STACKS forbidden=$FORBIDDEN_STACKS"
+      ansible-playbook -i inventory/ \
+        --limit "$AUTO_HOSTS" \
+        playbooks/deploy.yml \
+        -e "stack_filter=$AUTO_STACKS" \
+        -e "forbidden_stacks=$FORBIDDEN_STACKS" \
+        -e snapshot_before_deploy=true \
+        -e @.proxmox.json \
+        --vault-password-file .vault_pass.txt
+  # Push only, same as detect-changes (see there).
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
+  needs:
+    - lint
+    - unit-tests
+    - compose-lint
+    - preflight
+    - detect-changes
