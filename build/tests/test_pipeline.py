@@ -3,6 +3,7 @@
 assertions about properties that are easy to drop in an edit and whose
 loss is invisible until something ships wrong.
 """
+import ast
 import os
 import re
 import unittest
@@ -10,6 +11,38 @@ import unittest
 import yaml
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+class Reference(list):
+    """GitLab's `!reference [job, key]` tag, which safe_load rejects."""
+
+
+class Loader(yaml.SafeLoader):
+    pass
+
+
+Loader.add_constructor(
+    "!reference", lambda loader, node: Reference(loader.construct_sequence(node)))
+
+
+def dereference(node, doc):
+    """Resolves references the way GitLab does, after the includes are
+    merged. A referenced list is spliced into the list that names it."""
+    if isinstance(node, Reference):
+        target = doc
+        for key in node:
+            target = target[key]
+        return dereference(target, doc)
+    if isinstance(node, dict):
+        return {k: dereference(v, doc) for k, v in node.items()}
+    if isinstance(node, list):
+        out = []
+        for item in node:
+            value = dereference(item, doc)
+            out.extend(value if isinstance(item, Reference) and isinstance(value, list)
+                       else [value])
+        return out
+    return node
 
 
 class PipelineTest(unittest.TestCase):
@@ -21,14 +54,15 @@ class PipelineTest(unittest.TestCase):
         # being covered by every assertion here, which is worse than
         # having no assertion at all.
         with open(os.path.join(REPO, ".gitlab-ci.yml")) as f:
-            cls.doc = yaml.safe_load(f)
+            cls.doc = yaml.load(f, Loader)
         for inc in cls.doc.pop("include", []) or []:
             path = inc["local"] if isinstance(inc, dict) else inc
             with open(os.path.join(REPO, path.lstrip("/"))) as f:
-                included = yaml.safe_load(f) or {}
+                included = yaml.load(f, Loader) or {}
             overlap = set(included) & set(cls.doc)
             assert not overlap, f"{path} redefines {overlap}"
             cls.doc.update(included)
+        cls.doc = dereference(cls.doc, cls.doc)
         cls.jobs = {k: v for k, v in cls.doc.items()
                     if isinstance(v, dict) and not k.startswith(".")
                     and k not in ("workflow", "default", "variables", "stages")}
@@ -60,7 +94,8 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(
             sorted(self.jobs),
             ["build-and-push", "cve-scan", "cve-scan-harbor", "detect-changes",
-             "open-deploy-mr", "rebuild", "submodule-check", "test", "trivy-check"])
+             "gitleaks", "open-deploy-mr", "rebuild", "submodule-check", "test",
+             "trivy-check"])
 
     def test_only_the_cve_scan_schedule_can_create_a_pipeline(self):
         """This replaced an assertion that NO schedule could create a
@@ -130,18 +165,104 @@ class PipelineTest(unittest.TestCase):
         the registry nor services/deploy. submodule-check opens a merge request
         now, which is only safe while the project it opens it against is
         this one - an MR on services/deploy is a redeploy waiting for one
-        click, and a timer must not queue those up."""
+        click, and a timer must not queue those up.
+
+        The CVE jobs do read services/deploy, to judge the image that runs.
+        They do so through deploy_repo.py, which gets the read token itself
+        and only GETs. So neither a job definition nor a script of these
+        jobs, nor a local module one imports, may name the write token, and
+        only deploy_repo.py names the read token.
+
+        This is a check of the source. It cannot catch a name which the code
+        builds at run time, or a module loaded in a way it does not see. It
+        guards against mistakes, not against intent. GitLab also gives a
+        project variable to every job unless it is scoped."""
         for name in ("cve-scan", "cve-scan-harbor", "submodule-check"):
+            definition = yaml.safe_dump([self.resolved(name), self.doc.get("variables"),
+                                         self.doc.get("default")], width=10**6)
+            self.assertNotIn("DEPLOY_API_TOKEN", definition, name)
             body = "\n".join(self.shell(name, k)
                               for k in ("before_script", "script", "after_script"))
-            for ref in sorted(set(re.findall(r"scripts/[\w.-]+", body))):
+            listed = set(re.findall(r"scripts/[\w.-]+", body))
+            for ref in sorted(self.with_local_imports(listed)):
                 full = os.path.join(REPO, ref)
                 if not os.path.exists(full):
                     continue      # the test above is the one that reports this
                 with open(full) as f:
                     source = f.read()
-                for forbidden in ("DEPLOY_API_TOKEN", "DEPLOY_PROJECT_PATH", "docker "):
-                    self.assertNotIn(forbidden, source, f"{name} runs {ref}: {forbidden}")
+                forbidden = ["DEPLOY_API_TOKEN", "__import__", "exec(", "eval("]
+                if ref != "scripts/deploy_repo.py":
+                    forbidden += ["DEPLOY_PROJECT_PATH", "DEPLOY_READ_TOKEN"]
+                if ref in listed:
+                    forbidden.append("docker ")
+                for word in forbidden:
+                    self.assertNotIn(word, source, f"{name} runs {ref}: {word}")
+                if ref.endswith(".py"):
+                    # submodule-check runs git and trivy_findings.py runs
+                    # trivy, everything else of the CVE jobs is kept off those.
+                    banned = {"open_deploy_mr"}
+                    if name.startswith("cve-scan"):
+                        banned.add("importlib")
+                        if ref != "scripts/trivy_findings.py":
+                            banned.add("subprocess")
+                    self.assertFalse(banned & self.imports(source), f"{ref} imports {banned}")
+
+    def with_local_imports(self, refs):
+        """The scripts, and every module under scripts/ they import."""
+        found, todo = set(), list(refs)
+        while todo:
+            ref = todo.pop()
+            full = os.path.join(REPO, ref)
+            if ref in found or not os.path.exists(full):
+                continue
+            found.add(ref)
+            if ref.endswith(".py"):
+                with open(full) as f:
+                    todo += [f"scripts/{m}.py" for m in self.imports(f.read())]
+        return found
+
+    @staticmethod
+    def imports(source):
+        found = set()
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Import):
+                found.update(a.name.split(".")[0] for a in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                found.add((node.module or "").split(".")[0])
+        return found
+
+    def test_the_deploy_reader_can_only_read(self):
+        """The one thing deploy_repo.py may do with a session is `get`, and
+        it may hand it on only to its own functions."""
+        with open(os.path.join(REPO, "scripts", "deploy_repo.py")) as f:
+            source = f.read()
+        self.assertLessEqual(self.imports(source), {"__future__", "os", "re", "requests"})
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute):
+                self.assertNotIn(node.attr, ("post", "put", "patch", "delete", "request"),
+                                 f"line {node.lineno}: deploy_repo.py writes")
+            if isinstance(node, ast.ImportFrom):
+                self.assertNotEqual((node.module or "").split(".")[0], "requests",
+                                    f"line {node.lineno}: import requests as a whole")
+        own = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+        allowed = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name):
+                    self.assertNotIn(node.func.id, ("getattr", "vars", "eval", "exec", "__import__"))
+                    if node.func.id in own:
+                        allowed.update(map(id, node.args))
+                elif (isinstance(node.func, ast.Attribute) and node.func.attr == "get"
+                      and isinstance(node.func.value, ast.Name)):
+                    allowed.add(id(node.func.value))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id == "session":
+                self.assertIn(id(node), allowed, f"line {node.lineno}: session used for more than get")
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
+                    and node.value.id == "requests":
+                self.assertIn(node.attr, ("utils", "RequestException"),
+                              f"line {node.lineno}: requests.{node.attr}")
 
     def test_the_scheduled_bump_never_merges_its_own_mr(self):
         """main is Maintainer+ to push but Developer+ to merge, and the
@@ -168,13 +289,13 @@ class PipelineTest(unittest.TestCase):
         for name in self.jobs:
             self.assertEqual(self.resolved(name).get("tags", ["build"]), ["build"], name)
 
-    def test_only_the_test_job_runs_on_merge_requests(self):
-        """An MR must not publish an image. `test` touches no registry
-        and no API, which is what makes it safe there - it is the only
-        job whose rules do not require the default branch."""
+    def test_only_the_checks_run_on_merge_requests(self):
+        """An MR must not publish an image. `test` and `gitleaks` touch no
+        registry and no API, which is what makes them safe there - they are
+        the only jobs whose rules do not require the default branch."""
         for name in self.jobs:
             rules = self.resolved(name)["rules"]
-            if name == "test":
+            if name in ("test", "gitleaks"):
                 # Has rules only to sit out the CVE schedule; nothing in
                 # them may restrict it to main, or MRs stop being tested.
                 self.assertFalse(any("CI_DEFAULT_BRANCH" in str(r.get("if", ""))
@@ -274,9 +395,10 @@ class PipelineTest(unittest.TestCase):
             self.assertTrue(job["variables"]["TRIVY_CACHE_DIR"].endswith("/.trivycache"), name)
 
     def test_the_trivy_cve_job_reads_deploy_with_a_read_only_token(self):
-        with open(os.path.join(REPO, "scripts", "check_image_cves.py")) as f:
+        with open(os.path.join(REPO, "scripts", "deploy_repo.py")) as f:
             source = f.read()
         self.assertIn("DEPLOY_READ_TOKEN", source)
+        self.assertNotIn("DEPLOY_API_TOKEN", source)
 
     def test_trivy_check_runs_between_build_and_the_merge_request(self):
         stages = self.doc["stages"]

@@ -406,7 +406,7 @@ Two things check the images for known vulnerabilities, both with
   backend, `CVE_BACKEND=trivy`, lists the images the deploy repo has pinned
   and runs Trivy on each one from the registry, so it works with any
   registry above. `CVE_BACKEND=harbor` reads Harbor's own scan results over
-  its API instead and needs Harbor.
+  its API instead and needs Harbor. Both judge the pinned image, not the newest one.
 
 Both run in a pinned `aquasec/trivy` image on the build runner and keep
 Trivy's database in the CI cache. The daily job reads the deploy repo with a

@@ -25,6 +25,9 @@ import sys
 import requests
 import yaml
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import deploy_repo  # noqa: E402
+
 LABEL = "build-update"
 SESSION = requests.Session()
 
@@ -161,12 +164,7 @@ def deploy_api() -> tuple[str, str, dict] | None:
 
 
 def get_file_at_ref(base: str, headers: dict, path: str, ref: str) -> str | None:
-    encoded = requests.utils.quote(path, safe="")
-    resp = SESSION.get(f"{base}/repository/files/{encoded}/raw", headers=headers, params={"ref": ref}, timeout=15)
-    if resp.status_code == 404:
-        return None
-    resp.raise_for_status()
-    return resp.text
+    return deploy_repo.get_file_at_ref(SESSION, base, headers, path, ref)
 
 
 def list_host_vars(base: str, headers: dict) -> list[str]:
@@ -187,18 +185,7 @@ def list_host_vars(base: str, headers: dict) -> list[str]:
 
 
 def list_compose_files(base: str, headers: dict) -> list[str]:
-    """Every compose/*/docker-compose.yml in deploy on main."""
-    resp = SESSION.get(
-        f"{base}/repository/tree",
-        headers=headers,
-        params={"path": "compose", "ref": "main", "recursive": "true", "per_page": 100},
-        timeout=15,
-    )
-    if resp.status_code == 404:
-        return []
-    resp.raise_for_status()
-    return sorted(e["path"] for e in resp.json()
-                  if e["type"] == "blob" and e["path"].endswith("/docker-compose.yml"))
+    return deploy_repo.list_compose_files(SESSION, base, headers)
 
 
 def find_compose_path(base: str, headers: dict, image_repo: str,

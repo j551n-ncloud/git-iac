@@ -81,13 +81,28 @@ CAUTION: Do not move a pointer backwards. The pipeline stays green, but the imag
 
 | Stage | Job | |
 |---|---|---|
-| `validate` | `test` | stdlib unittest, and the only job a merge request runs |
+| `validate` | `test` | stdlib unittest, runs in merge requests too |
+| `validate` | `gitleaks` | secret scan, runs in merge requests too |
 | `detect` | `detect-changes` | diffs the push range against `.gitmodules`, writes `changed_submodules.txt` |
 | `build` | `build-and-push` | checks out submodules over SSH, builds, pushes to the registry |
 | `check` | `trivy-check` | Trivy on the images just pushed, report only unless `TRIVY_FAIL_ON` is set |
 | `open-mr` | `open-deploy-mr` | bumps the pins in `services/deploy`, one merge request per stack |
 
 The merge of this request starts the automatic deploy of `deploy`.
+
+### Where the pipeline is
+
+`.gitlab-ci.yml` includes the other files.
+
+| File | Contents |
+|---|---|
+| `.gitlab-ci.yml` | CI/CD variables, includes, stages, workflow rules, defaults, `.main_only` |
+| `.gitlab/ci/base.yml` | `.ssh_setup`, `.image_build` |
+| `.gitlab/ci/validate.yml` | `test`, `gitleaks` |
+| `.gitlab/ci/build.yml` | `detect-changes`, `build-and-push`, `rebuild`, `trivy-check` |
+| `.gitlab/ci/deploy-mr.yml` | `open-deploy-mr` |
+| `.gitlab/ci/cve-scan.yml` | `cve-scan`, `cve-scan-harbor` |
+| `.gitlab/ci/submodule-check.yml` | `submodule-check` |
 
 ### How an image gets its name and tag
 
@@ -134,7 +149,7 @@ A push to `main` publishes images. So the rules that permit a push are the main 
 - A scheduled pipeline also has `CI_COMMIT_BRANCH == main`. Without a guard, it would push images on a timer.
 - The workflow rules let a schedule start a pipeline only for two named tasks.
 - Each publishing job also has a `schedule -> never` guard. `tests/test_pipeline.py` checks both.
-- Merge request pipelines run only `test`.
+- Merge request pipelines run only `test` and `gitleaks`.
 - `resource_group` puts registry pushes and merge request writes in separate queues.
 - The daily change opens a merge request and does not commit to `main`. A test prevents that it merges its own request.
 - Jobs are not `interruptible`. `detect-changes` compares only its own push range, so a cancelled pipeline would lose a change that is not built.
@@ -169,23 +184,78 @@ Each run updates the issue, and the issue closes when the image is clean.
 
 | `CVE_BACKEND` | Job | Where the results come from |
 |---|---|---|
-| `trivy` (default) | `cve-scan` | The job lists which images the deploy repo has pinned right now (compose `image:` lines under this build's registry path) and runs `trivy image` on each one, straight from the registry by digest or tag. Works with any registry. |
-| `harbor` | `cve-scan-harbor` | Harbor's own scan results over its API (`scan_overview` of the newest image), no scanner runs. Needs Harbor with scanning on. Unchanged from before. |
+| `trivy` (default) | `cve-scan` | The job runs `trivy image` on each pinned image, straight from the registry by digest or tag. Works with any registry. |
+| `harbor` | `cve-scan-harbor` | Harbor's own scan results over its API (`scan_overview` of each pinned image), no scanner runs. Needs Harbor with scanning on. |
+
+Both backends judge the image that the deploy repo pins, not the newest one in the registry.
+"Pinned" means an `image:` line in a compose file on `main` of the deploy repo, under this build's registry path.
+A rebuild pushes a clean image before you merge its bump. The old image runs until then.
+So the issue closes only when every pinned image is clean.
+If two compose files pin different tags, the job judges each one.
+The Harbor backend also reports when a newer image is clean.
+
+| Case | Judged | Closes the issue if clean |
+|---|---|---|
+| Pinned in the deploy repo | the pinned tag or digest | yes |
+| Not pinned there | Harbor: the newest image. Trivy: nothing | Harbor: yes. Trivy: no |
+| A pin cannot be found (tag gone from Harbor, Harbor error on it) | the other pins (Harbor without one: the newest image) | no |
+| `image:` line for it in a form that the scan cannot read | the other pins (Harbor without one: the newest image) | no |
+| A pinned image has no scan (Trivy error, no completed scan in Harbor) | the other pins | no |
+| No `DEPLOY_READ_TOKEN` | Harbor: the newest image. Trivy: nothing, the job fails | no |
+| The deploy repo cannot be read with the token | Harbor: the newest image, the job fails. Trivy: nothing, the job fails | no |
+
+A pin which cannot be read or found adds a note to an open issue, if the judged images are clean.
+The issue keeps its earlier figures then.
+After a failed or missing scan, the job does not change the issue, unless another pin has findings.
+The job log names each problem. After a failed Trivy scan the job fails.
+
+If the deploy repo cannot be read with the token, the Harbor job does not reopen a closed issue.
+It does not replace the figures of an existing issue.
+It can open a first issue for the newest image, which says that this is not a confirmed pin.
+
+A pin is not always what runs:
+
+- A deploy can fail or wait, and a person can deploy a stack by hand.
+- A rebuild with `FORCE_REBUILD=true` puts new bytes under the same tag.
+  Until the image changes on the host, the scan judges the new bytes while the old ones run.
+
+The scan reads only the value on the `image:` line:
+
+| Value which the scan cannot read | Effect |
+|---|---|
+| It names a known image after the namespace, or after a variable and `/` | that image does not close |
+| It is empty (the value is on the next line), or starts with `*`, `>` or `\|` | no image closes |
+| It starts with this build's registry path, and the name has a variable | no image closes |
+| Any other value with a variable, for example `${IMG}` | **not checked**, the job log prints file and line |
+
+CAUTION: The last case can close an issue for an image which still runs.
+Do not put the name of an image of this build in a variable, unless the line starts with the literal registry path.
+
+A known image is one in `CVE_IMAGE_NAMES` or the submodule list.
+Without a list, it is one which a compose file pins or spells out behind the literal registry path or namespace.
+Set `CVE_IMAGE_NAMES` if your pins start with a variable, for example `${CI_REGISTRY_IMAGE}/img:tag`.
 
 Trivy backend details:
 
-- It scans the **deployed** images. The build-time check below covers images that are built but not merged.
+- The build-time check below covers images that are built but not merged.
 - Trivy gets the registry login as `TRIVY_USERNAME` and `TRIVY_PASSWORD`, not on the command line.
 - The default severities are `HIGH,CRITICAL`. `TRIVY_SEVERITY` changes them. So the totals in an issue do not include all severities.
 - A registry with plain HTTP or a self-signed certificate needs `TRIVY_INSECURE=true`.
 - The vulnerability database is in the CI cache (`TRIVY_CACHE_DIR`, `.trivycache/`), because ghcr.io limits the downloads.
   A Kubernetes runner needs a distributed cache to keep it. `TRIVY_DB_REPOSITORY` sets a mirror.
-- It needs `DEPLOY_READ_TOKEN`: a read-only project access token on deploy (Reporter, `read_api`).
-  Do not use `DEPLOY_API_TOKEN`. Scheduled jobs must not have a token that can open merge requests, and a test checks this.
 - It scans all images under the registry path of the build. A Harbor project can also contain other images.
   In this case, set `CVE_IMAGE_NAMES`, or use the Harbor backend, which uses the submodules of this repo.
-- If a scan cannot run (expired password, registry down), the job fails and does not change the issues.
+- If a scan cannot run (expired password, registry down), the job fails and does not close the issue.
   An image that was not scanned is unknown, not clean.
+
+Both backends read the deploy repo:
+
+- Set `DEPLOY_READ_TOKEN`: a read-only project access token on deploy (Reporter, `read_api`).
+- Do not use `DEPLOY_API_TOKEN`. The code and the job definitions of the scan do not use it, and a test checks this.
+  GitLab gives a project variable to every job unless you scope it. So the scheduled jobs can still see that token.
+- `scripts/deploy_repo.py` is the only code of the scan that reads this token. It only reads.
+- `DEPLOY_READ_PROJECT_PATH` sets the project that the scan reads. Without it, the scan uses `DEPLOY_PROJECT_PATH`, then `services/deploy`.
+- `CVE_DEPLOY_REF` sets the branch or tag that the scan reads. The default is `main`.
 
 To set up the scan:
 
@@ -231,14 +301,14 @@ Change these fixed values:
 | `.gitlab-ci.yml`, `.gitlab/ci/*.yml` | the job image `ghcr.io/example-org/build-ci-image:latest` |
 | `.gitlab-ci.yml`, `.gitlab/ci/*.yml` | the `ssh-keyscan` line naming `ssh.gitlab.example.com` port 2224 |
 | `tests/` | expected tags are spelled `registry.example.com/library/...` |
-| `.gitlab-ci.yml`, `.gitlab/ci/cve-scan.yml` | the pinned `aquasec/trivy` tag |
+| `.gitlab/ci/build.yml`, `.gitlab/ci/cve-scan.yml` | the pinned `aquasec/trivy` tag |
 | `vault.yml.example` | copy to `vault.yml` (gitignored) and fill in |
 
 All other settings are CI/CD variables. The header of `.gitlab-ci.yml` explains them, and no tracked file contains their values:
 
 - The registry: `REGISTRY_URL`, `REGISTRY_PROJECT`, `REGISTRY_USER`, `REGISTRY_PASSWORD`. Set none of them for GitLab's own registry, or use the old `HARBOR_*` names.
 - Tokens and keys: `DEPLOY_API_TOKEN`, `DEPLOY_READ_TOKEN`, `BUILD_API_TOKEN`, `GIT_SSH_PRIVATE_KEY`
-- Optional: `CVE_BACKEND`, `CVE_ISSUE_ON`, `CVE_IMAGE_NAMES`, `TRIVY_SEVERITY`, `TRIVY_FAIL_ON`, `TRIVY_CHECK`
+- Optional: `DEPLOY_READ_PROJECT_PATH`, `CVE_DEPLOY_REF`, `CVE_BACKEND`, `CVE_ISSUE_ON`, `CVE_IMAGE_NAMES`, `TRIVY_SEVERITY`, `TRIVY_FAIL_ON`, `TRIVY_CHECK`
 
 The Trivy image has a pinned version and digest (`aquasec/trivy:0.76.2@sha256:8f6bb9...`).
 Keep the digest when you change the version. The Trivy ecosystem had a supply-chain compromise in March 2026 (fixed in 0.69.3).
@@ -262,7 +332,7 @@ So the tests run the scripts directly:
 - `fake_gitlab.py` replaces the API.
 - `test_build_images.py` replaces `docker`, and `test_trivy.py` replaces `trivy`.
 - `test_registry.py` covers the registry settings: new names, the old `HARBOR_*` names, and the image paths of GitLab, Harbor and zot.
-- `test_pipeline.py` checks properties of `.gitlab-ci.yml` that an edit can remove without a visible error.
+- `test_pipeline.py` checks properties of the pipeline (`.gitlab-ci.yml` and its includes) that an edit can remove without a visible error.
 
 ## License
 

@@ -79,7 +79,7 @@ With none set, CI uses GitLab's own container registry.
 
 | Variable | Default | What |
 |---|---|---|
-| `CVE_BACKEND` | `trivy` | daily scan: `trivy` scans the pinned images from the registry, `harbor` reads Harbor's results |
+| `CVE_BACKEND` | `trivy` | daily scan: `trivy` scans the pinned images from the registry, `harbor` reads Harbor's results for them |
 | `TRIVY_SEVERITY` | `HIGH,CRITICAL` | severities reported |
 | `TRIVY_FAIL_ON` | unset | makes the build-time check a gate, e.g. `CRITICAL` |
 | `CVE_ISSUE_ON` | `fixable` | what opens an issue: `fixable` or `critical` |

@@ -4,17 +4,21 @@ issue per affected image. Deck card 24.
 
 Two backends, picked by CVE_BACKEND:
 
-  trivy (default)  Reads which images services/deploy has pinned right
-                   now (compose `image:` lines under this build's
-                   registry path), and runs `trivy image` on each one
-                   straight from the registry, by digest or tag. Works
-                   with any registry: GitLab's own, zot, Harbor.
+  trivy (default)  Runs `trivy image` on each pinned image straight
+                   from the registry, by digest or tag. Works with any
+                   registry: GitLab's own, zot, Harbor.
   harbor           Reads Harbor's `scan_overview` over the API instead of
                    re-pulling hundreds of MB nightly to recompute what
                    Harbor already computed. Needs a Harbor registry with
                    scanning on. Scope is this repo's submodules (the
                    image_names.txt the CI job writes), not the whole
                    project, which also holds images nothing here builds.
+
+What is judged is the image the deploy repo pins (compose `image:` lines
+under this build's registry path), i.e. the one that runs, not the newest
+one in the registry: a rebuild pushes a clean image long before anybody
+merges its bump. Harbor only: where no pin can be judged, the newest
+image stands in and is labelled as such.
 
 Both end in the same findings structure and the same issue logic: one
 issue per image, updated in place, closed once the image is clean.
@@ -29,30 +33,44 @@ REGISTRY_PASSWORD, the old HARBOR_* names, or inside GitLab CI the
 instance's own registry (see registry.py).
 
 Required env (both):    BUILD_API_TOKEN CI_API_V4_URL
-Required env (trivy):   DEPLOY_READ_TOKEN, a read-only token on the deploy
-                        project. Deliberately not the token that opens
-                        merge requests there: a scheduled job must not
-                        hold that one.
 Optional env: CVE_ISSUE_ON (fixable|critical), CVE_PROJECT_PATH,
   CVE_BACKEND (trivy|harbor), TRIVY_SEVERITY (default HIGH,CRITICAL),
   TRIVY (binary), CVE_IMAGE_NAMES (space separated, restricts the trivy
-  backend), DEPLOY_READ_PROJECT_PATH (default services/deploy),
-  CVE_DEPLOY_REF (default main). Trivy itself reads TRIVY_CACHE_DIR,
-  TRIVY_INSECURE, TRIVY_DB_REPOSITORY.
+  backend). Trivy itself reads TRIVY_CACHE_DIR, TRIVY_INSECURE,
+  TRIVY_DB_REPOSITORY.
+
+The deploy repo is read by deploy_repo.py, with a read-only token which
+it names, deliberately not the one that opens merge requests there.
+DEPLOY_READ_PROJECT_PATH names the project (deploy_repo.py has the
+default), CVE_DEPLOY_REF (default main) the ref. Without the token the
+trivy backend fails, and the harbor backend judges the newest images and
+closes nothing. With the token, a failed read ends the job red.
 """
 from __future__ import annotations
 
 import os
 import re
 import sys
+from typing import NamedTuple
 
 import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import deploy_repo  # noqa: E402
 import registry  # noqa: E402
 import trivy_findings  # noqa: E402
 
 LABEL = "cve-scan"
+# Starts the part of an issue body which says what the last run could not
+# check, below the figures of an earlier run.
+UNCHECKED = "<!-- cve-unchecked -->"
+# A line with an `image` key, outside a comment.
+IMAGE_LINE = re.compile(r"""[^#]*?(?<![\w-])["']?image["']?\s*:(.*)""")
+NAME = r"[\w.-]+(?:/[\w.-]+)*"
+# The same key at the start of a line or inside a flow mapping.
+IMAGE_KEY = re.compile(r"""\s*(?:-\s*)?(?:[^#]*\{[^#]*?)?["']?image["']?\s*:""")
+# ${VAR}, ${VAR:-default}, $VAR or {{ var }}.
+VARIABLE = r"(?:\$\{[^}]*\}+|\$\w+|\{\{[^}]*\}\})"
 SESSION = requests.Session()
 SEVERITY_ORDER = ["Critical", "High", "Medium", "Low", "Unknown"]
 
@@ -104,6 +122,48 @@ def latest_artifact(harbor: str, project: str, auth, name: str) -> dict | None:
     return None
 
 
+def pinned_artifact(harbor: str, project: str, auth, name: str, reference: str) -> dict | None:
+    """The artifact a tag or digest resolves to, or None if Harbor no
+    longer has it."""
+    repo = requests.utils.quote(name, safe="")
+    url = f"https://{harbor}/api/v2.0/projects/{project}/repositories/{repo}/artifacts/{reference}"
+    resp = SESSION.get(url, auth=auth, timeout=30, params={"with_scan_overview": "true"})
+    if resp.status_code == 404:
+        return None
+    resp.raise_for_status()
+    return resp.json()
+
+
+class Target(NamedTuple):
+    """One ref to judge. `paths` is empty for the newest-image fallback."""
+    ref: str
+    paths: list[str]
+
+
+def is_hit(scan: dict, gate: str) -> bool:
+    if gate == "fixable":
+        return scan["fixable"] > 0
+    return scan["severity"].get("Critical", 0) > 0
+
+
+def artifact_tag(artifact: dict) -> str:
+    tags = [t["name"] for t in (artifact.get("tags") or [])]
+    return tags[0] if tags else "<untagged>"
+
+
+def clean_newer_tag(harbor: str, project: str, auth, name: str,
+                    judged: list[dict], gate: str) -> str:
+    """The newest image's tag if it is clean and nothing pins it, so the
+    issue can say that merging is the fix."""
+    newest = latest_artifact(harbor, project, auth, name)
+    if newest is None or newest.get("digest") in {a.get("digest") for a in judged}:
+        return ""
+    scan = scan_summary(newest)
+    if scan is None or scan["scan_status"] != "Success" or is_hit(scan, gate):
+        return ""
+    return artifact_tag(newest)
+
+
 def scan_summary(artifact: dict) -> dict | None:
     """Harbor nests this under a mime type that has changed between
     versions, so take whichever key is present rather than hardcoding
@@ -120,45 +180,55 @@ def scan_summary(artifact: dict) -> dict | None:
     return None
 
 
-def issue_body(name: str, tag: str, scan: dict, gate: str, source: str = "harbor",
-               refs: list[str] | None = None) -> str:
-    sev = scan["severity"]
-    rows = [f"- {k}: {sev[k]}" for k in SEVERITY_ORDER if sev.get(k)]
+def issue_body(name: str, results: list[tuple[Target, dict]], gate: str, source: str,
+               doubts: list[str], newer: str = "") -> str:
+    pinned = bool(results[0][0].paths)
+    what = (f"the `{name}` image the deploy repo pins" if pinned
+            else f"the newest `{name}` image")
     if source == "trivy":
-        intro = [f"Trivy scan of the `{name}` image pinned in the deploy repo "
-                 f"(severities {os.environ.get('TRIVY_SEVERITY', trivy_findings.DEFAULT_SEVERITY)} "
-                 "only, so the total is not an all-severity count):",
-                 "",
-                 *(f"- scanned: `{r}`" for r in (refs or [tag]))]
+        severities = os.environ.get("TRIVY_SEVERITY", trivy_findings.DEFAULT_SEVERITY)
+        lines = [f"Trivy scan of {what} (severities {severities} only, so the total "
+                 "is not an all-severity count):", ""]
     else:
-        intro = [f"Harbor's Trivy scan of the newest `{name}` image:",
-                 "",
-                 f"- tag: `{tag}`"]
-    top = []
-    if scan.get("findings"):
-        top = ["", "Worst findings:", "", "```",
-               trivy_findings.format_summary(name, scan, limit=10).split("\n", 1)[1],
-               "```"]
-    return "\n".join([
-        *intro,
-        f"- total findings: {scan['total']}",
-        f"- **fixable: {scan['fixable']}**",
-        "",
-        "Severity breakdown:",
-        *(rows or ["- (none)"]),
-        *top,
-        "",
-        f"Opened because `CVE_ISSUE_ON={gate}` matched. A fixable finding means a "
+        lines = [f"Harbor's Trivy scan of {what}:", ""]
+    if not pinned:
+        lines += ["**This is the newest image in the registry, not necessarily the deployed one.** "
+                  + ("" if doubts else "No compose file in the deploy repo pins this image."), ""]
+    if doubts:
+        lines += ["Could not be checked, so this issue is not closed automatically:",
+                  *(f"- {d}" for d in doubts), ""]
+    for target, scan in results:
+        sev = scan["severity"]
+        rows = [f"- {k}: {sev[k]}" for k in SEVERITY_ORDER if sev.get(k)]
+        where = f" (pinned in {', '.join(f'`{p}`' for p in target.paths)})" if target.paths else ""
+        lines += [
+            f"- {'scanned' if source == 'trivy' else 'tag'}: `{target.ref}`{where}",
+            f"- total findings: {scan['total']}",
+            f"- **fixable: {scan['fixable']}**",
+            "",
+            "Severity breakdown:",
+            *(rows or ["- (none)"]),
+            "",
+        ]
+        if scan.get("findings"):
+            lines += ["Worst findings:", "", "```",
+                      trivy_findings.format_summary(name, scan, limit=10).split("\n", 1)[1],
+                      "```", ""]
+    if newer:
+        lines += [f"**The newer image `{newer}` is clean by `{gate}`.** The fix is to merge "
+                  "the bump in the deploy repo. This issue stays open until then.", ""]
+    lines += [
+        f"`CVE_ISSUE_ON={gate}` decides what opens this. A fixable finding means a "
         "patched version exists upstream, so the fix is a dependency or base-image "
-        "bump in the submodule, then a rebuild.",
+        "bump in the submodule, then a rebuild, then merging the bump in the deploy repo.",
         "",
         "This issue is updated in place by each daily run and closed automatically "
-        "once the image is clean, so it always reflects the current image "
-        "rather than the day it was opened.",
+        f"once {'every pinned' if pinned else 'the newest'} image is clean.",
         "",
         f"_Opened automatically by services/build "
         f"({os.environ.get('CI_PIPELINE_URL', 'local run')})._",
-    ])
+    ]
+    return "\n".join(lines)
 
 
 def find_issue(base: str, headers: dict, title: str) -> dict | None:
@@ -187,86 +257,203 @@ def upsert_issue(base: str, headers: dict, title: str, body: str) -> None:
     print(f"  {state} issue #{existing['iid']}: {title}")
 
 
-def close_issue_if_open(base: str, headers: dict, title: str) -> None:
+def note_unchecked(base: str, headers: dict, title: str, unchecked: list[str]) -> None:
+    """For a run that found nothing but could not check what is deployed:
+    say so on an open issue, without opening or reopening one. The figures
+    already there stay, they are the last known ones of what runs and the
+    clean ones at hand may be some other image's."""
+    existing = find_issue(base, headers, title)
+    if existing is None or existing["state"] == "closed":
+        return
+    old = existing.get("description") or ""
+    body = "\n".join([
+        old.split(UNCHECKED)[0].rstrip(),
+        "",
+        UNCHECKED,
+        "**The last run could not check what is deployed, so this issue is not "
+        "closed automatically:**",
+        *(f"- {u}" for u in unchecked),
+        "",
+        "The figures above are from an earlier run.",
+    ])
+    if body != old:
+        resp = SESSION.put(f"{base}/issues/{existing['iid']}", headers=headers, timeout=15,
+                           data={"description": body})
+        resp.raise_for_status()
+    print(f"  left issue #{existing['iid']} open: {title}")
+
+
+def close_issue_if_open(base: str, headers: dict, title: str, note: str) -> None:
     """Only ever closes an issue carrying this automation's own label -
     a human's issue about the same image is not this job's to tidy."""
     existing = find_issue(base, headers, title)
     if existing is None or existing["state"] == "closed":
         return
     SESSION.post(f"{base}/issues/{existing['iid']}/notes", headers=headers, timeout=15,
-                 data={"body": "Newest image is clean - closing automatically."}).raise_for_status()
+                 data={"body": note}).raise_for_status()
     resp = SESSION.put(f"{base}/issues/{existing['iid']}", headers=headers, timeout=15,
                        data={"state_event": "close"})
     resp.raise_for_status()
     print(f"  closed issue #{existing['iid']}: {title}")
 
 
-def pinned_images(content: str, repo: str) -> list[tuple[str, str]]:
-    """(image name, scannable ref) for every compose `image:` line under
-    `repo` (the registry path prefix, see registry.py). A digest pin wins
-    over the tag, because it is what actually runs. Lines with Jinja in
-    them are skipped, they are not references yet."""
-    pattern = re.compile(
-        r"^\s*image:\s*['\"]?" + re.escape(repo) + r"/([^\s:@'\"{}]+)"
-        r"(?::([^\s@'\"{}]+))?(?:@(sha256:[0-9a-f]{64}))?['\"]?\s*(?:#.*)?$",
-        re.MULTILINE)
-    out = []
-    for name, tag, digest in pattern.findall(content):
-        if digest:
-            out.append((name, f"{repo}/{name}@{digest}"))
-        else:
-            out.append((name, f"{repo}/{name}:{tag or 'latest'}"))
-    return out
-
-
-def deployed_refs(repo: str, wanted: list[str] | None) -> dict[str, list[str]]:
-    """name -> distinct refs pinned in the deploy repo's compose files on
-    its main branch. Read-only: a token that can list the tree and read
-    raw files, nothing more."""
-    api = env("CI_API_V4_URL")
-    token = env("DEPLOY_READ_TOKEN")
-    project = requests.utils.quote(
-        os.environ.get("DEPLOY_READ_PROJECT_PATH", "services/deploy"), safe="")
-    ref = os.environ.get("CVE_DEPLOY_REF", "main")
-    base, headers = f"{api}/projects/{project}", {"PRIVATE-TOKEN": token}
-    resp = SESSION.get(f"{base}/repository/tree", headers=headers, timeout=15,
-                       params={"path": "compose", "ref": ref, "recursive": "true",
-                               "per_page": 100})
-    if resp.status_code == 404:
-        return {}
-    resp.raise_for_status()
-    paths = sorted(e["path"] for e in resp.json()
-                   if e["type"] == "blob" and e["path"].endswith("/docker-compose.yml"))
-    found: dict[str, list[str]] = {}
-    for path in paths:
-        raw = SESSION.get(f"{base}/repository/files/{requests.utils.quote(path, safe='')}/raw",
-                          headers=headers, params={"ref": ref}, timeout=15)
-        if raw.status_code == 404:
+def image_values(content: str, repo: str):
+    """(line number, value, ref or None) for every `image` line which is
+    not a comment. `ref` is (image name, scannable ref) if the line pins
+    an image under `repo` in a form that can be read: `repo/name`, with a
+    tag, a digest or both, quoted or not. A digest pin wins over the tag,
+    because it is what actually runs."""
+    pin = re.compile(
+        r"""(["']?)""" + re.escape(repo) + rf"/({NAME})"
+        r"(?::(\w[\w.-]*))?(?:@(sha256:[0-9a-f]{64}))?\1")
+    for number, line in enumerate(content.splitlines(), 1):
+        found = IMAGE_LINE.match(line)
+        if not found:
             continue
-        raw.raise_for_status()
-        for name, image_ref in pinned_images(raw.text, repo):
+        value = re.split(r"\s#", found.group(1))[0].strip()
+        match = pin.fullmatch(value) if re.match(r"\s*image:\s", line) else None
+        ref = None
+        if match:
+            _, name, tag, digest = match.groups()
+            ref = (name, f"{repo}/{name}@{digest}" if digest else f"{repo}/{name}:{tag or 'latest'}")
+        yield number, value, ref
+
+
+def pinned_images(content: str, repo: str) -> list[tuple[str, str]]:
+    """(image name, scannable ref) for every readable pin under `repo`
+    (the registry path prefix, see registry.py)."""
+    return [ref for _, _, ref in image_values(content, repo) if ref]
+
+
+def names_no_image(line: str, value: str, repo: str) -> bool:
+    """True if an `image` line can be any image of this build: the value
+    is on another line or behind an alias, or it starts with this build's
+    registry path and the name is a variable."""
+    value = re.sub(r"^&\S+\s*", "", value)
+    if IMAGE_KEY.match(line) and (not value or value[0] in "*>|"):
+        return True
+    value = value.lstrip("\"'")
+    if not value.startswith(f"{repo}/"):
+        return False
+    name = re.match(rf"(?:{VARIABLE}|[^:@])*", value[len(repo) + 1:]).group()
+    return bool(re.search(VARIABLE, name))
+
+
+def named_images(value: str, repo: str, known) -> set[str]:
+    """Which of the known images an unreadable `image` value names. The
+    registry host or the namespace may be a variable, so a known name
+    counts with the namespace or with a variable directly before it."""
+    project = repo.partition("/")[2]
+    before = [rf"{VARIABLE}/"]
+    if project:
+        before.append(rf"(?<![\w.-]){re.escape(project)}/")
+    else:
+        before.append("/")
+    return {n for n in known
+            if any(re.search(rf"{b}{re.escape(n)}(?![\w./-])", value) for b in before)}
+
+
+def found_images(value: str, repo: str) -> set[str]:
+    """Image names which an unreadable value spells out itself: behind
+    this build's registry path, or behind the namespace where a variable
+    stands for the registry. A literal foreign registry does not count."""
+    names = set(re.findall(rf"(?<![\w.-]){re.escape(repo)}/({NAME})", value))
+    if re.search(VARIABLE, value):
+        project = repo.partition("/")[2]
+        before = rf"(?<![\w.-]){re.escape(project)}/" if project else rf"{VARIABLE}/"
+        names |= set(re.findall(rf"{before}({NAME})(?![\w./{{$-])", value))
+    return names
+
+
+def read_pins(contents: dict[str, str], repo: str,
+              wanted: list[str]) -> tuple[dict, dict]:
+    """(pins, unread) from the compose files of the deploy repo.
+
+    pins is {name: {ref: [compose files]}}. Any other `image` line which
+    names one of the images goes to unread ({name: [why]}): calling such
+    an image "not pinned", or judging only its other pins, would let a
+    clean one close the issue. A line which can be any image goes to
+    unread for all of them. `wanted` empty means every image.
+
+    Known limit: a line whose value is a variable as a whole, or a
+    variable form which names no image in one of these ways, is only
+    printed. Most such lines are about foreign images, and a doubt for
+    every image would keep every issue open.
+
+    A git stack needs no case of its own: its host_vars `version:` pins
+    the checkout, and the images it runs are pinned in the compose
+    overlay like any other (see open_deploy_mr.py)."""
+    pins: dict[str, dict[str, list[str]]] = {}
+    for file, content in contents.items():
+        for name, ref in pinned_images(content, repo):
             if wanted and name not in wanted:
                 continue
-            refs = found.setdefault(name, [])
-            if image_ref not in refs:
-                refs.append(image_ref)
-    return found
+            paths = pins.setdefault(name, {}).setdefault(ref, [])
+            if file not in paths:
+                paths.append(file)
+
+    lines = []  # (file, number, names it is about, None for all of them)
+    for file, content in contents.items():
+        text = content.splitlines()
+        for number, value, ref in image_values(content, repo):
+            if ref:
+                continue
+            if names_no_image(text[number - 1], value, repo):
+                print(f"  ! {file} line {number}: the image cannot be told, "
+                      "no issue closes.", file=sys.stderr)
+                lines.append((file, number, None))
+                continue
+            names = named_images(value, repo, wanted or pins)
+            if not wanted:
+                names |= found_images(value, repo)
+            if names:
+                lines.append((file, number, names))
+            elif re.search(VARIABLE, value) or "$" in value:
+                print(f"  ! {file} line {number}: `image:` with a variable, "
+                      "not checked.", file=sys.stderr)
+
+    known = set(wanted) or set(pins).union(*(n for _, _, n in lines if n))
+    unread: dict[str, list[str]] = {}
+    for file, number, names in lines:
+        for name in sorted(known if names is None else names):
+            unread.setdefault(name, []).append(
+                f"a pin in the deploy repo could not be read: `{file}` line {number}")
+    return pins, unread
 
 
-def settle(base: str, headers: dict, name: str, tag: str, scan: dict, gate: str,
-           source: str, refs: list[str] | None = None) -> bool:
-    """The part both backends share: apply the gate, then open, update
-    or close the image's issue. True if the image has findings."""
-    critical = scan["severity"].get("Critical", 0)
-    hit = scan["fixable"] > 0 if gate == "fixable" else critical > 0
+def settle(base: str, headers: dict, name: str, results: list[tuple[Target, dict]],
+           gate: str, source: str, doubts: list[str], unscanned: list[str],
+           newer=None, keep: bool = False) -> bool:
+    """The part both backends share: apply the gate, then open, update,
+    annotate or close the image's issue. True if the image has findings.
+
+    Only a run which judged everything it knows of may close it. `keep`:
+    the deploy repo could not be read, so an issue which exists keeps its
+    state and figures."""
     title = f"CVEs in {name}"
-    summary = f"{scan['total']} total, {scan['fixable']} fixable, {critical} critical"
-    if hit:
-        print(f"  {name}:{tag}: {summary}")
-        upsert_issue(base, headers, title, issue_body(name, tag, scan, gate, source, refs))
-    else:
-        print(f"  {name}:{tag}: clean by {gate} ({summary})")
-        close_issue_if_open(base, headers, title)
+    hit = False
+    for target, scan in results:
+        label = (f"{name}: {target.ref} "
+                 + ("(pinned)" if target.paths else "(newest in the registry, not a pin)"))
+        summary = (f"{scan['total']} total, {scan['fixable']} fixable, "
+                   f"{scan['severity'].get('Critical', 0)} critical")
+        if is_hit(scan, gate):
+            hit = True
+            print(f"  {label}: {summary}")
+        else:
+            print(f"  {label}: clean by {gate} ({summary})")
+    if hit and keep and find_issue(base, headers, title) is not None:
+        note_unchecked(base, headers, title, doubts + unscanned)
+    elif hit:
+        upsert_issue(base, headers, title, issue_body(
+            name, results, gate, source, doubts + unscanned, newer() if newer else ""))
+    elif doubts:
+        note_unchecked(base, headers, title, doubts + unscanned)
+    elif results and not unscanned:
+        close_issue_if_open(base, headers, title, (
+            "The image the deploy repo pins is clean - closing automatically."
+            if results[0][0].paths else
+            "Newest image is clean - closing automatically. The deploy repo does not pin it."))
     return hit
 
 
@@ -278,32 +465,36 @@ def scan_with_trivy(base: str, headers: dict, gate: str) -> int:
     severity = os.environ.get("TRIVY_SEVERITY", trivy_findings.DEFAULT_SEVERITY)
     binary = os.environ.get("TRIVY", "trivy")
     wanted = os.environ.get("CVE_IMAGE_NAMES", "").split() or load_image_names()
-    pinned = deployed_refs(reg.repo, wanted)
-    if not pinned:
+    contents, problem = deploy_repo.read_compose_files(SESSION)
+    if problem:
+        print(f"! {problem} - nothing was scanned, no issue changes.", file=sys.stderr)
+        return 1
+    pins, unread = read_pins(contents, reg.repo, wanted)
+    names = sorted(set(pins) | set(unread))
+    if not names:
         print(f"no image under {reg.repo}/ is pinned in the deploy repo - nothing to scan.")
         return 0
 
     findings = errors = 0
-    for name in sorted(pinned):
-        refs = pinned[name]
-        summaries = []
-        for ref in refs:
+    for name in names:
+        doubts = unread.get(name, [])
+        for doubt in doubts:
+            print(f"  ! {name}: {doubt}.", file=sys.stderr)
+        results, unscanned = [], []
+        for ref, paths in sorted(pins.get(name, {}).items()):
             try:
                 report = trivy_findings.run_trivy(ref, severity, binary, reg.user, reg.password)
             except trivy_findings.TrivyError as e:
-                # An unscanned image is unknown, not safe: leave its
-                # issue as it is and fail the job.
+                # An unscanned image is unknown, not safe: its issue must
+                # not close, and the job fails.
                 print(f"  ! {name}: {e}", file=sys.stderr)
+                unscanned.append(f"`{ref}` (pinned in {', '.join(paths)}) could not be scanned")
                 errors += 1
                 continue
-            summaries.append(trivy_findings.summarize(report))
-        if not summaries:
-            continue
-        scan = trivy_findings.merge_worst(summaries)
-        tag = refs[0][len(reg.repo) + 1 + len(name):].lstrip(":@")
-        if settle(base, headers, name, tag, scan, gate, "trivy", refs):
+            results.append((Target(ref, paths), trivy_findings.summarize(report)))
+        if settle(base, headers, name, results, gate, "trivy", doubts, unscanned):
             findings += 1
-    print(f"\n{findings} of {len(pinned)} image(s) have findings"
+    print(f"\n{findings} of {len(names)} image(s) have findings"
           + (f", {errors} scan(s) failed." if errors else "."))
     return 1 if errors else 0
 
@@ -318,26 +509,71 @@ def scan_with_harbor(base: str, headers: dict, gate: str, names: list[str]) -> i
     harbor, project = reg.url, reg.project
     auth = (reg.user, reg.password)
 
+    contents, problem = deploy_repo.read_compose_files(SESSION)
+    pins, unread = read_pins(contents, reg.repo, names)
+    # With a token the read has to work. Without one, judging the newest
+    # images is the documented fallback.
+    failed = bool(problem) and deploy_repo.configured()
+    if problem:
+        print(f"! {problem} - judging the newest images, which are NOT confirmed "
+              "to be the deployed ones. No issue is closed.", file=sys.stderr)
+
     findings = 0
     for name in names:
-        artifact = latest_artifact(harbor, project, auth, name)
-        if artifact is None:
-            print(f"  {name}: not in Harbor yet - skipping.")
-            continue
-        tags = [t["name"] for t in (artifact.get("tags") or [])]
-        tag = tags[0] if tags else "<untagged>"
-        scan = scan_summary(artifact)
-        if scan is None or scan["scan_status"] != "Success":
-            # Not a clean bill of health: an unscanned image is unknown,
-            # not safe, and saying nothing would read as the latter.
-            print(f"  ! {name}:{tag}: no completed scan in Harbor "
-                  f"(status={scan['scan_status'] if scan else 'none'}).", file=sys.stderr)
-            continue
-        if settle(base, headers, name, tag, scan, gate, "harbor"):
+        doubts = unread.get(name, [])
+        judged: list[tuple[Target, dict]] = []
+        for ref, paths in sorted(pins.get(name, {}).items()):
+            # What follows `repo/name:` or `repo/name@`: a tag or a digest.
+            reference = ref[len(f"{reg.repo}/{name}") + 1:]
+            pin = f"the deploy repo pins `{reference}` ({', '.join(paths)})"
+            try:
+                artifact = pinned_artifact(harbor, project, auth, name, reference)
+            except requests.RequestException as exc:
+                # One artifact Harbor chokes on must not cost the other
+                # images their run. A broken login still ends the job, on
+                # the listing.
+                status = getattr(exc.response, "status_code", None)
+                doubts.append(f"{pin}, which Harbor could not be asked about "
+                              f"({f'HTTP {status}' if status else type(exc).__name__})")
+                continue
+            if artifact is None:
+                doubts.append(f"{pin}, which Harbor no longer has")
+                continue
+            judged.append((Target(reference, paths), artifact))
+        for doubt in doubts:
+            print(f"  ! {name}: {doubt}.", file=sys.stderr)
+        if problem:
+            doubts = [problem, *doubts]
+        if not judged:
+            newest = latest_artifact(harbor, project, auth, name)
+            if newest is None:
+                print(f"  {name}: not in Harbor yet - skipping.")
+            else:
+                judged.append((Target(artifact_tag(newest), []), newest))
+
+        results, unscanned = [], []
+        for target, artifact in judged:
+            scan = scan_summary(artifact)
+            if scan is None or scan["scan_status"] != "Success":
+                # Not a clean bill of health: an unscanned image is unknown,
+                # not safe, and saying nothing would read as the latter.
+                print(f"  ! {name}:{target.ref}: no completed scan in Harbor "
+                      f"(status={scan['scan_status'] if scan else 'none'}).", file=sys.stderr)
+                where = f" (pinned in {', '.join(target.paths)})" if target.paths else ""
+                unscanned.append(f"`{target.ref}`{where} has no completed scan in Harbor")
+                continue
+            results.append((target, scan))
+        newer = None
+        if any(target.paths for target, _ in results):
+            def newer(name=name, judged=judged):
+                return clean_newer_tag(harbor, project, auth, name,
+                                       [a for _, a in judged], gate)
+        if settle(base, headers, name, results, gate, "harbor", doubts, unscanned, newer,
+                  keep=failed):
             findings += 1
 
     print(f"\n{findings} of {len(names)} image(s) have findings.")
-    return 0
+    return 1 if failed else 0
 
 
 def backend() -> str:
