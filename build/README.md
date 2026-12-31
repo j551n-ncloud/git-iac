@@ -198,13 +198,20 @@ The Harbor backend also reports when a newer image is clean.
 |---|---|---|
 | Pinned in the deploy repo | the pinned tag or digest | yes |
 | Not pinned there | Harbor: the newest image. Trivy: nothing | Harbor: yes. Trivy: no |
-| A pinned image cannot be scanned (Trivy error, tag gone from Harbor, Harbor error) | the other pins (Harbor without one: the newest image) | no |
+| A pin cannot be found (tag gone from Harbor, Harbor error on it) | the other pins (Harbor without one: the newest image) | no |
 | `image:` line for it in a form that the scan cannot read | the other pins (Harbor without one: the newest image) | no |
-| No `DEPLOY_READ_TOKEN`, or the deploy repo is not readable | Harbor: the newest image. Trivy: nothing, the job fails | no |
+| A pinned image has no scan (Trivy error, no completed scan in Harbor) | the other pins | no |
+| No `DEPLOY_READ_TOKEN` | Harbor: the newest image. Trivy: nothing, the job fails | no |
+| The deploy repo cannot be read with the token | Harbor: the newest image, the job fails. Trivy: nothing, the job fails | no |
 
-The job log and the issue say what the job could not check.
-If the judged images are clean then, the issue keeps its earlier figures and gets a note.
-After a failed Trivy scan the job fails.
+A pin which cannot be read or found adds a note to an open issue, if the judged images are clean.
+The issue keeps its earlier figures then.
+After a failed or missing scan, the job does not change the issue, unless another pin has findings.
+The job log names each problem. After a failed Trivy scan the job fails.
+
+If the deploy repo cannot be read with the token, the Harbor job does not reopen a closed issue.
+It does not replace the figures of an existing issue.
+It can open a first issue for the newest image, which says that this is not a confirmed pin.
 
 A pin is not always what runs:
 
@@ -212,8 +219,20 @@ A pin is not always what runs:
 - A rebuild with `FORCE_REBUILD=true` puts new bytes under the same tag.
   Until the image changes on the host, the scan judges the new bytes while the old ones run.
 
-The scan reads only the value on the `image:` line.
-It does not find an image whose namespace and name are both in a variable.
+The scan reads only the value on the `image:` line:
+
+| Value which the scan cannot read | Effect |
+|---|---|
+| It names a known image after the namespace, or after a variable and `/` | that image does not close |
+| It is empty (the value is on the next line), or starts with `*`, `>` or `\|` | no image closes |
+| It starts with this build's registry path, and the name has a variable | no image closes |
+| Any other value with a variable, for example `${IMG}` | **not checked**, the job log prints file and line |
+
+CAUTION: The last case can close an issue for an image which still runs.
+Do not put the whole reference of an image of this build in a variable.
+
+A known image is one in `CVE_IMAGE_NAMES` or the submodule list.
+Without a list, it is one which a compose file pins or spells out.
 
 Trivy backend details:
 
@@ -231,8 +250,11 @@ Trivy backend details:
 Both backends read the deploy repo:
 
 - Set `DEPLOY_READ_TOKEN`: a read-only project access token on deploy (Reporter, `read_api`).
-- Do not use `DEPLOY_API_TOKEN`. Scheduled jobs must not use a token that can open merge requests, and a test checks this.
+- Do not use `DEPLOY_API_TOKEN`. The code and the job definitions of the scan do not use it, and a test checks this.
+  GitLab gives a project variable to every job unless you scope it. So the scheduled jobs can still see that token.
 - `scripts/deploy_repo.py` is the only code of the scan that reads this token. It only reads.
+- `DEPLOY_READ_PROJECT_PATH` sets the project that the scan reads. Without it, the scan uses `DEPLOY_PROJECT_PATH`, then `services/deploy`.
+- `CVE_DEPLOY_REF` sets the branch or tag that the scan reads. The default is `main`.
 
 To set up the scan:
 
@@ -285,7 +307,7 @@ All other settings are CI/CD variables. The header of `.gitlab-ci.yml` explains 
 
 - The registry: `REGISTRY_URL`, `REGISTRY_PROJECT`, `REGISTRY_USER`, `REGISTRY_PASSWORD`. Set none of them for GitLab's own registry, or use the old `HARBOR_*` names.
 - Tokens and keys: `DEPLOY_API_TOKEN`, `DEPLOY_READ_TOKEN`, `BUILD_API_TOKEN`, `GIT_SSH_PRIVATE_KEY`
-- Optional: `CVE_BACKEND`, `CVE_ISSUE_ON`, `CVE_IMAGE_NAMES`, `TRIVY_SEVERITY`, `TRIVY_FAIL_ON`, `TRIVY_CHECK`
+- Optional: `DEPLOY_READ_PROJECT_PATH`, `CVE_DEPLOY_REF`, `CVE_BACKEND`, `CVE_ISSUE_ON`, `CVE_IMAGE_NAMES`, `TRIVY_SEVERITY`, `TRIVY_FAIL_ON`, `TRIVY_CHECK`
 
 The Trivy image has a pinned version and digest (`aquasec/trivy:0.76.2@sha256:8f6bb9...`).
 Keep the digest when you change the version. The Trivy ecosystem had a supply-chain compromise in March 2026 (fixed in 0.69.3).

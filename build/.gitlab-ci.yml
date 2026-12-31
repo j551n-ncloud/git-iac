@@ -69,8 +69,10 @@
 #                           token on services/deploy (Reporter, read_api),
 #                           used by the scheduled cve-scan (both backends)
 #                           to read which images are pinned. Not DEPLOY_API_TOKEN on
-#                           purpose: a timer must not hold a token that can
-#                           open merge requests there.
+#                           purpose: the scan's code and job definition do not
+#                           use a token that can open merge requests there.
+#                           GitLab still gives a project variable to every job
+#                           unless you scope it.
 #
 # Optional, all with defaults:
 #   CVE_BACKEND       trivy (default) or harbor. Which scanner the daily
@@ -81,6 +83,10 @@
 #                     so hold back the deploy merge request) when an image
 #                     has a finding at that severity. Unset = report only.
 #   TRIVY_CHECK       "false" skips the build-time trivy-check job.
+#   DEPLOY_READ_PROJECT_PATH
+#                     The project cve-scan reads the pins from. Default:
+#                     DEPLOY_PROJECT_PATH, then services/deploy.
+#   CVE_DEPLOY_REF    The branch or tag cve-scan reads there. Default: main.
 #
 # All of the above are CI/CD variables, none of them are baked into this
 # file. README.md has the overall shape.
