@@ -54,6 +54,7 @@ test:
     - ansible-playbook -i ci-test, -c local tests/render_restic.yml
     - python3 -m unittest discover -s tests -v
     - bash tests/restic_e2e.sh
+    - bash tests/luks_inside_e2e.sh
     - shellcheck -e SC1091 /tmp/restic-ci/rendered/restic-backup.sh scripts/*.sh bin/kickstart tests/*.sh
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'

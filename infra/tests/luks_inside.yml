@@ -1,0 +1,13 @@
+---
+# Runs roles/luks_clevis/tasks/inside.yml against the stubs in
+# tests/luks_inside_stub (see luks_inside_e2e.sh). No device.
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    luks_format: false
+    luks:
+      name: t
+      fs: ext4
+  tasks:
+    - ansible.builtin.include_tasks: ../roles/luks_clevis/tasks/inside.yml

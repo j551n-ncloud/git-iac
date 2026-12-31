@@ -66,7 +66,7 @@ flowchart TD
 | `scripts/proxmox-api-token.sh` | run as root on one Proxmox node: a minimal role, user and API token, prints the `.proxmox.json` template |
 | `playbooks/provision.yml` | creates LXCs and VMs the inventory has and Proxmox does not; compares existing ones, never changes them. Hosts in `[vms]` go through `roles/proxmox_vm` |
 | `playbooks/tang.yml` | Tang server for Clevis disk unlock on `[tang_servers]` (`roles/tang`), prints the thumbprint to pin. Its keys in `/var/lib/tang` are what unlocks the disks: the host needs a backup job |
-| `playbooks/luks.yml` | LUKS2 data disks unlocked at boot by Clevis against Tang (`roles/luks_clevis`), on `[vms]` with `luks_devices` in host_vars. Formats only a completely blank device and only with `luks_format: true`; those tasks carry the tag `luks_format`, so `--skip-tags luks_format` never formats |
+| `playbooks/luks.yml` | LUKS2 data disks unlocked at boot by Clevis against Tang (`roles/luks_clevis`), on `[vms]` with `luks_devices` in host_vars. Formats only a completely blank device and only with `luks_format: true`. The same rule applies to the filesystem inside the open volume. The format tasks carry the tag `luks_format`, so `--skip-tags luks_format` never formats |
 | `playbooks/bootstrap.yml` | one-time host setup: deploy user, key, `/opt/stacks`, sudo |
 | `playbooks/base.yml` | base packages, apt holds, unattended security updates, Tailscale settings, Docker CE on `[docker_hosts]` |
 | `playbooks/backup.yml` | nightly restic backup of `/DATA` to S3 on `[backup_hosts]` (`roles/restic_backup`): systemd timer, SQLite copies, `backup-pre.sh` and `backup-exclude` from the deploy repo, retention, monthly check, optional GitLab issue on failure. Covers only `/DATA`. The sample stacks that keep data elsewhere (Ghost, Vaultwarden) are not covered until you move their data. The GitLab hook needs its host in `[backup_hosts]` |
@@ -141,6 +141,9 @@ luks_devices:
 
 CAUTION: Set `luks_format: true` only for the first run on a blank disk. Formatting deletes all data.
 
+The role makes the filesystem only in an open volume that has no signature. This also needs `luks_format: true`.
+Without it, the run stops at an empty volume.
+
 The volume unlocks through Tang when the network is available (`_netdev`, `clevis-luks-askpass`).
 Without Tang, the VM starts (`nofail`) and the volume stays locked.
 If Tang returns within `luks_unlock_timeout` (120 s), the volume unlocks automatically.
@@ -208,6 +211,7 @@ systemd-cryptsetup@<name>` when Tang is back, or `sudo cryptsetup open <device>
 Test without a host: `bash tests/luks_tang_e2e.sh` runs the role logic against stub
 `clevis` and `cryptsetup` commands. It tests the order and the refusals. It does
 not test a real Tang or a real LUKS device.
+`bash tests/luks_inside_e2e.sh` tests when the role makes the filesystem inside a volume. It uses stub `blkid` and `mkfs.ext4` commands.
 
 ## Why it is split from deploy
 
@@ -295,6 +299,7 @@ The copy here has not run against real storage.
 the restic templates rendered, unit tests for `restic-sqlite-dump` and `restic-backup-notify`,
 backup, restore, a failed hook, retention and the read check against a local restic repository, and shellcheck.
 `tests/luks_tang_e2e.sh` runs the Tang move against stub `clevis` and `cryptsetup`: bind, prove, removal and every refusal.
+`tests/luks_inside_e2e.sh` runs the filesystem step against stub `blkid` and `mkfs.ext4`.
 
 **Also tested:** LXC creation, snapshots, `patch.yml`, `dist_upgrade.yml`, `gitlab_runner`,
 `k3s.yml`, the Helm values, `roles/zot`, `registry.yml`, `k3s_embedded_registry`,

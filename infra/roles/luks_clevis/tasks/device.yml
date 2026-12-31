@@ -119,16 +119,9 @@
   when: not luks_mapper.stat.exists and luks.discard | default(false)
   no_log: true
 
+# The filesystem inside: the same rule as for the device (inside.yml).
 - name: "{{ luks.name }} | Filesystem inside"
-  ansible.builtin.command: blkid -p -o value -s TYPE /dev/mapper/{{ luks.name }}
-  register: luks_inner
-  changed_when: false
-  failed_when: luks_inner.rc not in [0, 2]
-
-- name: "{{ luks.name }} | Make the filesystem"
-  ansible.builtin.command: mkfs.{{ luks.fs }} -L {{ luks.name }} /dev/mapper/{{ luks.name }}
-  when: luks_inner.rc == 2
-  tags: luks_format
+  ansible.builtin.include_tasks: inside.yml
 
 - name: "{{ luks.name }} | Mounted by fstab"
   ansible.posix.mount:

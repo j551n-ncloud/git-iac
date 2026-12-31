@@ -1,0 +1,21 @@
+---
+# The filesystem inside an open volume. Made only in a volume without any
+# signature and only with luks_format: true (tag luks_format), as for the
+# device itself. A volume with a filesystem is left alone.
+
+- name: "{{ luks.name }} | What is inside"
+  ansible.builtin.command: blkid -p -o value -s TYPE -s PTTYPE /dev/mapper/{{ luks.name }}
+  register: luks_inner
+  changed_when: false
+  failed_when: luks_inner.rc not in [0, 2]   # 2: nothing found
+
+- name: "{{ luks.name }} | An empty volume gets a filesystem only on request"
+  ansible.builtin.assert:
+    quiet: true
+    that: luks_inner.rc == 0 or luks_format | bool
+    fail_msg: "/dev/mapper/{{ luks.name }} has no filesystem. Set luks_format: true to make one."
+
+- name: "{{ luks.name }} | Make the filesystem"
+  ansible.builtin.command: mkfs.{{ luks.fs }} -L {{ luks.name }} /dev/mapper/{{ luks.name }}
+  when: luks_inner.rc == 2 and luks_format | bool
+  tags: luks_format
