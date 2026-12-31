@@ -8,12 +8,16 @@ No network and no Trivy: a stub binary copies a fixture report into
 place and records how it was called.
 """
 import importlib.util
+import io
 import json
 import os
 import subprocess
 import tempfile
 import textwrap
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+import requests
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(REPO, "tests", "fixtures")
@@ -359,6 +363,86 @@ class TrivyBackendTest(TrivyCase):
         self.m.SESSION = self.gl = Paged(self.gl.compose)
         self.assertEqual(self.run_main(), 0)
         self.assertEqual(len(self.calls()), 2)
+
+    def test_a_lone_unreadable_pin_is_not_nothing(self):
+        """As the job runs it: no image_names.txt, so the name comes from
+        the line itself."""
+        for k in ("CI_REGISTRY", "CI_REGISTRY_IMAGE"):
+            del os.environ[k]
+        os.environ.update({"REGISTRY_URL": "reg.example.com:5000",
+                           "REGISTRY_PROJECT": "library",
+                           "REGISTRY_USER": "u", "REGISTRY_PASSWORD": "p"})
+        self.open_issue()
+        self.gl.compose = {self.SITE: "    image: ${REG}/library/docs-site:old\n"}
+        code, out = self.run_logged()
+        self.assertEqual(code, 0)
+        self.assertNotIn("nothing to scan", out)
+        self.assertIn("line 1", self.gl.issues[0]["description"])
+
+    def run_logged(self):
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            code = self.run_main()
+        return code, out.getvalue()
+
+    def test_every_unread_line_with_a_variable_is_printed(self):
+        self.gl.compose = {self.SITE: "    image: ${IMG}\n    image: $OTHER/thing:1\n"}
+        code, out = self.run_logged()
+        self.assertEqual(code, 0)
+        self.assertIn(f"{self.SITE} line 1: `image:` with a variable", out)
+        self.assertIn(f"{self.SITE} line 2: `image:` with a variable", out)
+
+    def test_a_literal_foreign_image_in_the_same_namespace_is_no_doubt(self):
+        for k in ("CI_REGISTRY", "CI_REGISTRY_IMAGE"):
+            del os.environ[k]
+        os.environ.update({"REGISTRY_URL": "registry.example.com", "REGISTRY_PROJECT": "library",
+                           "REGISTRY_USER": "u", "REGISTRY_PASSWORD": "p"})
+        self.gl.compose = {self.SITE: "    image: docker.io/library/redis:7\n"}
+        code, out = self.run_logged()
+        self.assertEqual((code, "redis" in out), (0, False))
+
+    def test_an_unreadable_compose_file_counts_as_nothing_read(self):
+        reader = self.m.deploy_repo
+        self.gl.compose = {self.SITE: "a", "compose/z/docker-compose.yml": "b"}
+        real = self.gl.get
+
+        def gone(url, **kw):
+            if "compose%2Fz" in url:
+                return FakeResp(status=404)
+            return real(url, **kw)
+
+        def broken(url, **kw):
+            if "compose%2Fz" in url:
+                raise requests.ConnectionError("reset")
+            return real(url, **kw)
+
+        for get in (gone, broken):
+            with self.subTest(get.__name__):
+                self.gl.get = get
+                contents, problem = reader.read_compose_files(self.gl)
+                self.assertEqual(contents, {})
+                self.assertTrue(problem)
+
+    def test_the_ref_and_the_project_of_the_read_are_configurable(self):
+        seen = []
+        real = self.gl.get
+
+        def get(url, **kw):
+            if "/repository/" in url:
+                seen.append((url.split("/projects/")[1].split("/")[0], kw["params"]["ref"]))
+            return real(url, **kw)
+
+        self.gl.get = get
+        for env, expected in (
+                ({}, ("services%2Fdeploy", "main")),
+                ({"DEPLOY_PROJECT_PATH": "g/d", "CVE_DEPLOY_REF": "live"}, ("g%2Fd", "live")),
+                ({"DEPLOY_READ_PROJECT_PATH": "g/r"}, ("g%2Fr", "live"))):
+            with self.subTest(env):
+                os.environ.update(env)
+                seen.clear()
+                self.m.deploy_repo.read_compose_files(self.gl)
+                self.assertEqual(set(seen), {expected})
+                self.assertGreater(len(seen), 1)
 
     def test_names_restrict_the_scan(self):
         os.environ["CVE_IMAGE_NAMES"] = "clean-one"

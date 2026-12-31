@@ -169,27 +169,57 @@ class PipelineTest(unittest.TestCase):
 
         The CVE jobs do read services/deploy, to judge the image that runs.
         They do so through deploy_repo.py, which gets the read token itself
-        and only GETs. So no script of these jobs may name a deploy token at
-        all, import a script which writes there, or load code by name."""
+        and only GETs. So neither a job definition nor a script of these
+        jobs, nor a local module one imports, may name the write token, and
+        only deploy_repo.py names the read token.
+
+        This is a check of the source. It cannot catch a name which the code
+        builds at run time, or a module loaded in a way it does not see. It
+        guards against mistakes, not against intent. GitLab also gives a
+        project variable to every job unless it is scoped."""
         for name in ("cve-scan", "cve-scan-harbor", "submodule-check"):
+            definition = yaml.safe_dump([self.resolved(name), self.doc.get("variables"),
+                                         self.doc.get("default")], width=10**6)
+            self.assertNotIn("DEPLOY_API_TOKEN", definition, name)
             body = "\n".join(self.shell(name, k)
                               for k in ("before_script", "script", "after_script"))
-            for ref in sorted(set(re.findall(r"scripts/[\w.-]+", body))):
+            listed = set(re.findall(r"scripts/[\w.-]+", body))
+            for ref in sorted(self.with_local_imports(listed)):
                 full = os.path.join(REPO, ref)
                 if not os.path.exists(full):
                     continue      # the test above is the one that reports this
                 with open(full) as f:
                     source = f.read()
-                for forbidden in ("DEPLOY_API_TOKEN", "DEPLOY_PROJECT_PATH", "DEPLOY_READ_TOKEN",
-                                  "docker ", "__import__", "exec(", "eval("):
-                    self.assertNotIn(forbidden, source, f"{name} runs {ref}: {forbidden}")
+                forbidden = ["DEPLOY_API_TOKEN", "__import__", "exec(", "eval("]
+                if ref != "scripts/deploy_repo.py":
+                    forbidden += ["DEPLOY_PROJECT_PATH", "DEPLOY_READ_TOKEN"]
+                if ref in listed:
+                    forbidden.append("docker ")
+                for word in forbidden:
+                    self.assertNotIn(word, source, f"{name} runs {ref}: {word}")
                 if ref.endswith(".py"):
-                    # submodule-check runs git, so only the CVE jobs, whose
-                    # environment is what matters here, are kept off those.
+                    # submodule-check runs git and trivy_findings.py runs
+                    # trivy, everything else of the CVE jobs is kept off those.
                     banned = {"open_deploy_mr"}
                     if name.startswith("cve-scan"):
-                        banned |= {"importlib", "subprocess"}
+                        banned.add("importlib")
+                        if ref != "scripts/trivy_findings.py":
+                            banned.add("subprocess")
                     self.assertFalse(banned & self.imports(source), f"{ref} imports {banned}")
+
+    def with_local_imports(self, refs):
+        """The scripts, and every module under scripts/ they import."""
+        found, todo = set(), list(refs)
+        while todo:
+            ref = todo.pop()
+            full = os.path.join(REPO, ref)
+            if ref in found or not os.path.exists(full):
+                continue
+            found.add(ref)
+            if ref.endswith(".py"):
+                with open(full) as f:
+                    todo += [f"scripts/{m}.py" for m in self.imports(f.read())]
+        return found
 
     @staticmethod
     def imports(source):
@@ -208,6 +238,13 @@ class PipelineTest(unittest.TestCase):
             source = f.read()
         self.assertLessEqual(self.imports(source), {"__future__", "os", "re", "requests"})
         tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute):
+                self.assertNotIn(node.attr, ("post", "put", "patch", "delete", "request"),
+                                 f"line {node.lineno}: deploy_repo.py writes")
+            if isinstance(node, ast.ImportFrom):
+                self.assertNotEqual((node.module or "").split(".")[0], "requests",
+                                    f"line {node.lineno}: import requests as a whole")
         own = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
         allowed = set()
         for node in ast.walk(tree):

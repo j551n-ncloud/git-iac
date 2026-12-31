@@ -5,10 +5,11 @@ bumps its pins (open_deploy_mr.py) and the scan that judges them
 Its own module so that the scan job does not have to import the MR
 script, which needs pyyaml. Every call takes the caller's session.
 
-It only ever GETs, and it is the only code of the scan which sees the
-deploy token: the scan runs on a timer, and a timer must not be able to
-queue anything on the deploy repo (tests/test_pipeline.py holds it to
-that).
+It only ever GETs, and it is the only code of the scan which reads the
+deploy token. The scan runs on a timer, so its code and job definition do
+not use the token which opens merge requests (tests/test_pipeline.py
+holds them to that). GitLab still gives a project variable to every job
+unless you scope it.
 """
 from __future__ import annotations
 
@@ -53,6 +54,11 @@ def list_compose_files(session, base: str, headers: dict, ref: str = "main") -> 
                   if e["type"] == "blob" and e["path"].endswith("/docker-compose.yml"))
 
 
+def configured() -> bool:
+    """Whether there is a token to read the deploy repo with."""
+    return bool(os.environ.get("DEPLOY_READ_TOKEN"))
+
+
 def read_compose_files(session) -> tuple[dict[str, str], str]:
     """({path: content} of every compose file, problem). The scan's whole
     view of the deploy repo: it gets contents, never the token.
@@ -61,7 +67,8 @@ def read_compose_files(session) -> tuple[dict[str, str], str]:
     token = os.environ.get("DEPLOY_READ_TOKEN")
     if not token:
         return {}, "DEPLOY_READ_TOKEN is empty"
-    path = os.environ.get("DEPLOY_READ_PROJECT_PATH", "services/deploy")
+    path = (os.environ.get("DEPLOY_READ_PROJECT_PATH")
+            or os.environ.get("DEPLOY_PROJECT_PATH") or "services/deploy")
     ref = os.environ.get("CVE_DEPLOY_REF", "main")
     base = f"{os.environ['CI_API_V4_URL']}/projects/{requests.utils.quote(path, safe='')}"
     headers = {"PRIVATE-TOKEN": token}
@@ -70,7 +77,8 @@ def read_compose_files(session) -> tuple[dict[str, str], str]:
         files = list_compose_files(session, base, headers, ref)
         if not files:
             # A token without access gets a 404, which lists as empty.
-            return {}, f"no compose file readable in {path}"
+            return {}, (f"no compose/*/docker-compose.yml could be read in {path} at {ref}: "
+                        "check the path, the ref and the access of the token")
         for file in files:
             content = get_file_at_ref(session, base, headers, file, ref)
             if content is None:

@@ -39,10 +39,12 @@ Optional env: CVE_ISSUE_ON (fixable|critical), CVE_PROJECT_PATH,
   backend). Trivy itself reads TRIVY_CACHE_DIR, TRIVY_INSECURE,
   TRIVY_DB_REPOSITORY.
 
-The deploy repo is read with what deploy_repo.py names: a read-only
-token, deliberately not the one that opens merge requests there, because
-a scheduled job must not hold that one. The trivy backend fails without
-it. The harbor backend then judges the newest images and closes nothing.
+The deploy repo is read by deploy_repo.py, with a read-only token which
+it names, deliberately not the one that opens merge requests there.
+DEPLOY_READ_PROJECT_PATH names the project (deploy_repo.py has the
+default), CVE_DEPLOY_REF (default main) the ref. Without the token the
+trivy backend fails, and the harbor backend judges the newest images and
+closes nothing. With the token, a failed read ends the job red.
 """
 from __future__ import annotations
 
@@ -65,6 +67,10 @@ UNCHECKED = "<!-- cve-unchecked -->"
 # A line with an `image` key, outside a comment.
 IMAGE_LINE = re.compile(r"""[^#]*?(?<![\w-])["']?image["']?\s*:(.*)""")
 NAME = r"[\w.-]+(?:/[\w.-]+)*"
+# The same key at the start of a line or inside a flow mapping.
+IMAGE_KEY = re.compile(r"""\s*(?:-\s*)?(?:[^#]*\{[^#]*?)?["']?image["']?\s*:""")
+# ${VAR}, ${VAR:-default}, $VAR or {{ var }}.
+VARIABLE = r"(?:\$\{[^}]*\}+|\$\w+|\{\{[^}]*\}\})"
 SESSION = requests.Session()
 SEVERITY_ORDER = ["Critical", "High", "Medium", "Low", "Unknown"]
 
@@ -319,15 +325,44 @@ def pinned_images(content: str, repo: str) -> list[tuple[str, str]]:
     return [ref for _, _, ref in image_values(content, repo) if ref]
 
 
+def names_no_image(line: str, value: str, repo: str) -> bool:
+    """True if an `image` line can be any image of this build: the value
+    is on another line or behind an alias, or it starts with this build's
+    registry path and the name is a variable."""
+    value = re.sub(r"^&\S+\s*", "", value)
+    if IMAGE_KEY.match(line) and (not value or value[0] in "*>|"):
+        return True
+    value = value.lstrip("\"'")
+    if not value.startswith(f"{repo}/"):
+        return False
+    name = re.match(rf"(?:{VARIABLE}|[^:@])*", value[len(repo) + 1:]).group()
+    return bool(re.search(VARIABLE, name))
+
+
 def named_images(value: str, repo: str, known) -> set[str]:
-    """Which of this build's images an unreadable `image` value names.
-    The registry host may be a variable, so a known name counts with the
-    namespace alone."""
+    """Which of the known images an unreadable `image` value names. The
+    registry host or the namespace may be a variable, so a known name
+    counts with the namespace or with a variable directly before it."""
     project = repo.partition("/")[2]
-    prefix = rf"(?<![\w.-]){re.escape(project)}/" if project else "/"
-    names = {n for n in known
-             if re.search(rf"{prefix}{re.escape(n)}(?![\w./-])", value)}
-    return names | set(re.findall(rf"(?<![\w.-]){re.escape(repo)}/({NAME})", value))
+    before = [rf"{VARIABLE}/"]
+    if project:
+        before.append(rf"(?<![\w.-]){re.escape(project)}/")
+    else:
+        before.append("/")
+    return {n for n in known
+            if any(re.search(rf"{b}{re.escape(n)}(?![\w./-])", value) for b in before)}
+
+
+def found_images(value: str, repo: str) -> set[str]:
+    """Image names which an unreadable value spells out itself: behind
+    this build's registry path, or behind the namespace where a variable
+    stands for the registry. A literal foreign registry does not count."""
+    names = set(re.findall(rf"(?<![\w.-]){re.escape(repo)}/({NAME})", value))
+    if re.search(VARIABLE, value):
+        project = repo.partition("/")[2]
+        before = rf"(?<![\w.-]){re.escape(project)}/" if project else rf"{VARIABLE}/"
+        names |= set(re.findall(rf"{before}({NAME})(?![\w./{{$-])", value))
+    return names
 
 
 def read_pins(contents: dict[str, str], repo: str,
@@ -337,7 +372,13 @@ def read_pins(contents: dict[str, str], repo: str,
     pins is {name: {ref: [compose files]}}. Any other `image` line which
     names one of the images goes to unread ({name: [why]}): calling such
     an image "not pinned", or judging only its other pins, would let a
-    clean one close the issue. `wanted` empty means every image.
+    clean one close the issue. A line which can be any image goes to
+    unread for all of them. `wanted` empty means every image.
+
+    Known limit: a line whose value is a variable as a whole, or a
+    variable form which names no image in one of these ways, is only
+    printed. Most such lines are about foreign images, and a doubt for
+    every image would keep every issue open.
 
     A git stack needs no case of its own: its host_vars `version:` pins
     the checkout, and the images it runs are pinned in the compose
@@ -350,26 +391,45 @@ def read_pins(contents: dict[str, str], repo: str,
             paths = pins.setdefault(name, {}).setdefault(ref, [])
             if file not in paths:
                 paths.append(file)
-    unread: dict[str, list[str]] = {}
+
+    lines = []  # (file, number, names it is about, None for all of them)
     for file, content in contents.items():
+        text = content.splitlines()
         for number, value, ref in image_values(content, repo):
             if ref:
                 continue
-            for name in named_images(value, repo, wanted or pins):
-                if wanted and name not in wanted:
-                    continue
-                unread.setdefault(name, []).append(
-                    f"a pin in the deploy repo could not be read: `{file}` line {number}")
+            if names_no_image(text[number - 1], value, repo):
+                print(f"  ! {file} line {number}: the image cannot be told, "
+                      "no issue closes.", file=sys.stderr)
+                lines.append((file, number, None))
+                continue
+            names = named_images(value, repo, wanted or pins)
+            if not wanted:
+                names |= found_images(value, repo)
+            if names:
+                lines.append((file, number, names))
+            elif re.search(VARIABLE, value) or "$" in value:
+                print(f"  ! {file} line {number}: `image:` with a variable, "
+                      "not checked.", file=sys.stderr)
+
+    known = set(wanted) or set(pins).union(*(n for _, _, n in lines if n))
+    unread: dict[str, list[str]] = {}
+    for file, number, names in lines:
+        for name in sorted(known if names is None else names):
+            unread.setdefault(name, []).append(
+                f"a pin in the deploy repo could not be read: `{file}` line {number}")
     return pins, unread
 
 
 def settle(base: str, headers: dict, name: str, results: list[tuple[Target, dict]],
            gate: str, source: str, doubts: list[str], unscanned: list[str],
-           newer=None) -> bool:
+           newer=None, keep: bool = False) -> bool:
     """The part both backends share: apply the gate, then open, update,
     annotate or close the image's issue. True if the image has findings.
 
-    Only a run which judged everything it knows of may close it."""
+    Only a run which judged everything it knows of may close it. `keep`:
+    the deploy repo could not be read, so an issue which exists keeps its
+    state and figures."""
     title = f"CVEs in {name}"
     hit = False
     for target, scan in results:
@@ -382,7 +442,9 @@ def settle(base: str, headers: dict, name: str, results: list[tuple[Target, dict
             print(f"  {label}: {summary}")
         else:
             print(f"  {label}: clean by {gate} ({summary})")
-    if hit:
+    if hit and keep and find_issue(base, headers, title) is not None:
+        note_unchecked(base, headers, title, doubts + unscanned)
+    elif hit:
         upsert_issue(base, headers, title, issue_body(
             name, results, gate, source, doubts + unscanned, newer() if newer else ""))
     elif doubts:
@@ -449,6 +511,9 @@ def scan_with_harbor(base: str, headers: dict, gate: str, names: list[str]) -> i
 
     contents, problem = deploy_repo.read_compose_files(SESSION)
     pins, unread = read_pins(contents, reg.repo, names)
+    # With a token the read has to work. Without one, judging the newest
+    # images is the documented fallback.
+    failed = bool(problem) and deploy_repo.configured()
     if problem:
         print(f"! {problem} - judging the newest images, which are NOT confirmed "
               "to be the deployed ones. No issue is closed.", file=sys.stderr)
@@ -503,11 +568,12 @@ def scan_with_harbor(base: str, headers: dict, gate: str, names: list[str]) -> i
             def newer(name=name, judged=judged):
                 return clean_newer_tag(harbor, project, auth, name,
                                        [a for _, a in judged], gate)
-        if settle(base, headers, name, results, gate, "harbor", doubts, unscanned, newer):
+        if settle(base, headers, name, results, gate, "harbor", doubts, unscanned, newer,
+                  keep=failed):
             findings += 1
 
     print(f"\n{findings} of {len(names)} image(s) have findings.")
-    return 0
+    return 1 if failed else 0
 
 
 def backend() -> str:

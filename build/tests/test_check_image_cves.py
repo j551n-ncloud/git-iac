@@ -151,7 +151,8 @@ class DeployedImageTest(unittest.TestCase):
                           DEPLOY_READ_TOKEN="d", CI_API_V4_URL="https://g/api/v4")
         self.mod = load_module()
 
-    def run_scan(self, artifacts, files=None, state="opened", down=False, broken=()):
+    def run_scan(self, artifacts, files=None, state="opened", down=False, broken=(),
+                 code=0):
         files = {"compose/a/docker-compose.yml": compose("old")} if files is None else files
         issues = [{"iid": 4, "title": "CVEs in img", "state": state,
                    "description": "LAST KNOWN"}] if state else []
@@ -163,7 +164,7 @@ class DeployedImageTest(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(out):
             with self.assertRaises(SystemExit) as cm:
                 self.mod.main()
-        self.assertEqual(cm.exception.code, 0)
+        self.assertEqual(cm.exception.code, code)
         return out.getvalue()
 
     def body(self):
@@ -205,7 +206,7 @@ class DeployedImageTest(unittest.TestCase):
     def test_unreadable_deploy_project_never_closes(self):
         for case in ({"down": True}, {"files": {}}):
             with self.subTest(case):
-                out = self.run_scan([self.CLEAN, self.DIRTY], **case)
+                out = self.run_scan([self.CLEAN, self.DIRTY], code=1, **case)
                 self.assertFalse(self.closed())
                 self.assertIn("NOT confirmed", out)
                 self.assertIn("not closed automatically", self.body())
@@ -218,11 +219,11 @@ class DeployedImageTest(unittest.TestCase):
         self.assertFalse(self.closed())
 
     def test_a_clean_fallback_does_not_reopen_a_closed_issue(self):
-        self.run_scan([self.CLEAN], down=True, state="closed")
+        self.run_scan([self.CLEAN], down=True, state="closed", code=1)
         self.assertEqual(self.scan.writes, [])
 
     def test_a_clean_fallback_keeps_the_last_known_figures(self):
-        self.run_scan([self.CLEAN], down=True)
+        self.run_scan([self.CLEAN], down=True, code=1)
         self.assertTrue(self.body().startswith("LAST KNOWN"))
         self.assertNotIn("total findings", self.body())
 
@@ -261,7 +262,8 @@ class DeployedImageTest(unittest.TestCase):
         for line in ("image: ${REG:-h}/p/img:old", "image: &img h/p/img:old",
                      "image: h/p/img:${TAG:-old}", "- {image: h/p/img:old}",
                      "- image: h/p/img:old", "image: h/p/img@sha256:abc",
-                     "image: other.example/p/img:old"):
+                     "image: other.example/p/img:old", "image: ${CI_REGISTRY_IMAGE}/img:old",
+                     "image: $REG/img:old", "image: h/${P}/img:old", "image: '{{ reg }}/img:old'"):
             with self.subTest(line):
                 out = self.run_scan([self.CLEAN, self.DIRTY], {
                     "compose/a/docker-compose.yml": compose("new"),
@@ -270,6 +272,67 @@ class DeployedImageTest(unittest.TestCase):
                 self.assertIn("`compose/b/docker-compose.yml` line 2", out)
                 self.assertIn("`compose/b/docker-compose.yml` line 2", self.body())
                 self.assertTrue(self.body().startswith("LAST KNOWN"))
+
+    def test_a_variable_before_the_only_pin_never_closes(self):
+        self.run_scan([self.CLEAN], {"compose/a/docker-compose.yml":
+                                     "    image: ${CI_REGISTRY_IMAGE}/img:old\n"})
+        self.assertFalse(self.closed())
+
+    def assert_doubt(self, line):
+        out = self.run_scan([self.CLEAN, self.DIRTY], {
+            "compose/a/docker-compose.yml": compose("new"),
+            "compose/b/docker-compose.yml": f"services:\n{line}\n"})
+        self.assertFalse(self.closed())
+        self.assertIn("compose/b/docker-compose.yml line 2", out)
+        self.assertIn("`compose/b/docker-compose.yml` line 2", self.body())
+
+    def test_an_alias_can_be_any_image(self):
+        self.assert_doubt("    image: *ref")
+
+    def test_a_value_on_the_next_line_can_be_any_image(self):
+        self.assert_doubt("    image:\n      h/p/img:old")
+
+    def test_a_block_scalar_can_be_any_image(self):
+        for mark in (">-", "|", "&a >"):
+            with self.subTest(mark):
+                self.assert_doubt(f"    image: {mark}\n      h/p/img:old")
+
+    def test_a_variable_name_under_the_registry_path_can_be_any_image(self):
+        for value in ("h/p/${N}:old", '"h/p/$N"', "h/p/img${SUFFIX}:old"):
+            with self.subTest(value):
+                self.assert_doubt(f"    image: {value}")
+
+    def test_a_value_which_is_a_variable_is_printed_and_no_doubt(self):
+        for value in ("${IMG}", "${POSTGRES_IMAGE:-postgres:17}", "${H}/other/thing:1"):
+            with self.subTest(value):
+                out = self.run_scan([self.CLEAN], {
+                    "compose/a/docker-compose.yml":
+                        compose("new") + f"  db:\n    image: {value}\n"})
+                self.assertTrue(self.closed())
+                self.assertIn("compose/a/docker-compose.yml line 5: `image:` with a variable",
+                              out)
+
+    def test_a_failed_read_neither_reopens_nor_replaces_the_figures(self):
+        newest = art(["new"], total=2, fixable=1)
+        self.run_scan([newest], down=True, state="closed", code=1)
+        self.assertEqual(self.scan.writes, [])
+        self.run_scan([newest], down=True, code=1)
+        self.assertTrue(self.body().startswith("LAST KNOWN"))
+        self.assertNotIn("total findings", self.body())
+        self.assertNotIn("state_event", self.scan.writes[0][2])
+
+    def test_a_failed_read_still_opens_the_first_issue(self):
+        self.run_scan([art(["new"], fixable=1)], down=True, state=None, code=1)
+        self.assertEqual([w[0] for w in self.scan.writes], ["POST"])
+
+    def test_without_a_token_the_newest_image_is_reported_as_before(self):
+        del os.environ["DEPLOY_READ_TOKEN"]
+        self.run_scan([art(["new"], fixable=1)], state="closed")
+        self.assertEqual(self.scan.writes[0][2]["state_event"], "reopen")
+
+    def test_an_image_which_harbor_does_not_have_closes_nothing(self):
+        self.run_scan([], {"compose/a/docker-compose.yml": "services: {}\n"})
+        self.assertEqual(self.scan.writes, [])
 
     def test_another_image_or_a_comment_is_no_doubt(self):
         self.run_scan([self.CLEAN], {"compose/a/docker-compose.yml": compose("new") + (
