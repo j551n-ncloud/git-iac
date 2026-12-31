@@ -81,7 +81,8 @@ CAUTION: Do not move a pointer backwards. The pipeline stays green, but the imag
 
 | Stage | Job | |
 |---|---|---|
-| `validate` | `test` | stdlib unittest, and the only job a merge request runs |
+| `validate` | `test` | stdlib unittest, runs in merge requests too |
+| `validate` | `gitleaks` | secret scan, runs in merge requests too |
 | `detect` | `detect-changes` | diffs the push range against `.gitmodules`, writes `changed_submodules.txt` |
 | `build` | `build-and-push` | checks out submodules over SSH, builds, pushes to the registry |
 | `check` | `trivy-check` | Trivy on the images just pushed, report only unless `TRIVY_FAIL_ON` is set |
@@ -134,7 +135,7 @@ A push to `main` publishes images. So the rules that permit a push are the main 
 - A scheduled pipeline also has `CI_COMMIT_BRANCH == main`. Without a guard, it would push images on a timer.
 - The workflow rules let a schedule start a pipeline only for two named tasks.
 - Each publishing job also has a `schedule -> never` guard. `tests/test_pipeline.py` checks both.
-- Merge request pipelines run only `test`.
+- Merge request pipelines run only `test` and `gitleaks`.
 - `resource_group` puts registry pushes and merge request writes in separate queues.
 - The daily change opens a merge request and does not commit to `main`. A test prevents that it merges its own request.
 - Jobs are not `interruptible`. `detect-changes` compares only its own push range, so a cancelled pipeline would lose a change that is not built.

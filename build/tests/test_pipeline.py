@@ -94,7 +94,8 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(
             sorted(self.jobs),
             ["build-and-push", "cve-scan", "cve-scan-harbor", "detect-changes",
-             "open-deploy-mr", "rebuild", "submodule-check", "test", "trivy-check"])
+             "gitleaks", "open-deploy-mr", "rebuild", "submodule-check", "test",
+             "trivy-check"])
 
     def test_only_the_cve_scan_schedule_can_create_a_pipeline(self):
         """This replaced an assertion that NO schedule could create a
@@ -251,13 +252,13 @@ class PipelineTest(unittest.TestCase):
         for name in self.jobs:
             self.assertEqual(self.resolved(name).get("tags", ["build"]), ["build"], name)
 
-    def test_only_the_test_job_runs_on_merge_requests(self):
-        """An MR must not publish an image. `test` touches no registry
-        and no API, which is what makes it safe there - it is the only
-        job whose rules do not require the default branch."""
+    def test_only_the_checks_run_on_merge_requests(self):
+        """An MR must not publish an image. `test` and `gitleaks` touch no
+        registry and no API, which is what makes them safe there - they are
+        the only jobs whose rules do not require the default branch."""
         for name in self.jobs:
             rules = self.resolved(name)["rules"]
-            if name == "test":
+            if name in ("test", "gitleaks"):
                 # Has rules only to sit out the CVE schedule; nothing in
                 # them may restrict it to main, or MRs stop being tested.
                 self.assertFalse(any("CI_DEFAULT_BRANCH" in str(r.get("if", ""))

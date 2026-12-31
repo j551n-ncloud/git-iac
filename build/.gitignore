@@ -5,6 +5,7 @@ changed_images.txt
 changed.txt
 vault.yml
 .vault_pass.txt
+.env
 built_submodules.tsv
 .trivycache/
 trivy-reports/
