@@ -229,10 +229,11 @@ The scan reads only the value on the `image:` line:
 | Any other value with a variable, for example `${IMG}` | **not checked**, the job log prints file and line |
 
 CAUTION: The last case can close an issue for an image which still runs.
-Do not put the whole reference of an image of this build in a variable.
+Do not put the name of an image of this build in a variable, unless the line starts with the literal registry path.
 
 A known image is one in `CVE_IMAGE_NAMES` or the submodule list.
-Without a list, it is one which a compose file pins or spells out.
+Without a list, it is one which a compose file pins or spells out behind the literal registry path or namespace.
+Set `CVE_IMAGE_NAMES` if your pins start with a variable, for example `${CI_REGISTRY_IMAGE}/img:tag`.
 
 Trivy backend details:
 
