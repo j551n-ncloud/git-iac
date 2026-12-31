@@ -84,6 +84,12 @@ PRERELEASE_MARKERS = (
     "next", "edge", "unstable", "insider", "preview", "experimental",
 )
 
+# Python's own short form, right behind the number and with no word in it:
+# "3.16.0a3", "3.16.0b1" ("rc" is in the list above). The markers missed
+# it, and python:3.13.18-alpine went to 3.16.0a2 by itself on 2026-11-30.
+# With a separator ("-b12") it stays a version: there it can be a build.
+SHORT_PRERELEASE_RE = re.compile(r'^[ab]\d', re.IGNORECASE)
+
 # Same idea, for a single-platform variant of an otherwise multi-arch
 # tag (e.g. portainer/portainer-ce publishes "2.45.0" as a multi-arch
 # index AND "2.45.0-linux-amd64", "2.45.0-windowsltsc2025-amd64", ... as
@@ -175,7 +181,7 @@ def parse_version(tag: str):
         return None
     suffix = m.group(2)
     suffix_lower = suffix.lower()
-    if any(marker in suffix_lower for marker in PRERELEASE_MARKERS):
+    if any(marker in suffix_lower for marker in PRERELEASE_MARKERS) or SHORT_PRERELEASE_RE.match(suffix):
         return None
     if any(marker in suffix_lower for marker in PLATFORM_MARKERS):
         return None
@@ -642,6 +648,43 @@ def find_open_bump_mrs(base: str, headers: dict) -> dict[str, dict]:
     return mrs
 
 
+# One line of mr_body below, to read back what an earlier MR offered.
+BUMP_LINE_RE = re.compile(r"^- \*\*([^*\s]+)\*\*: `[^`]*` -> `([^`]+)`", re.MULTILINE)
+
+
+def earlier_bump_mr(base: str, headers: dict, branch: str) -> dict | None:
+    """The newest MR of this bump branch which is closed or merged."""
+    resp = SESSION.get(f"{base}/merge_requests", headers=headers, timeout=15, params={
+        "source_branch": branch, "labels": LABEL, "order_by": "created_at", "sort": "desc", "per_page": 20})
+    resp.raise_for_status()
+    return next((mr for mr in resp.json() if mr["state"] in ("closed", "merged")), None)
+
+
+def refusal(mr: dict | None, items: list[Outdated]) -> str | None:
+    """Why this offer was turned down before, or None if it wasn't.
+
+    Only open MRs used to be looked at, so a bump MR came back the day
+    after a person closed it and then merged itself, and so did a bump
+    which was merged and reverted. Now the tags of the stack's last MR
+    are not offered again if a person closed that MR, or if it was merged
+    (the pin is behind it again, so somebody took it back). A newer tag
+    for any image of the stack is a new offer.
+
+    An MR this script closed itself (the stack had caught up, end of
+    sync_mrs) is no refusal: there the author closed it."""
+    if mr is None:
+        return None
+    offered = set(BUMP_LINE_RE.findall(mr.get("description") or ""))
+    if offered != {(f"{o.ref.registry}/{o.ref.repo}", o.latest_tag) for o in items}:
+        return None
+    if mr["state"] == "merged":
+        return "merged, and taken back since"
+    closer, author = (mr.get("closed_by") or {}).get("id"), (mr.get("author") or {}).get("id")
+    if closer is None or closer == author:
+        return None
+    return "closed by a person"
+
+
 def mr_title(stack: str, items: list[Outdated]) -> str:
     return f"{stack}: bump {len(items)} image{'s' if len(items) != 1 else ''}"
 
@@ -655,7 +698,7 @@ def mr_body(stack: str, items: list[Outdated]) -> str:
         note = (
             f"**Queued for auto-merge**: every bump is {' or '.join(AUTO_MERGE_LEVELS)}, "
             f"so this merges when its pipeline succeeds and then redeploys `{stack}` "
-            "via auto-deploy. Close it to stop that."
+            "via auto-deploy. Close it to stop that: the same tags are then not offered again."
         )
     else:
         note = (
@@ -788,6 +831,13 @@ def sync_mrs(by_stack: dict[str, list[Outdated]], unverified: set[str] = frozens
         branch = f"image-update/{stack}"
         title = mr_title(stack, items)
         existing = open_mrs.pop(stack, None)
+        if existing is None:
+            before = earlier_bump_mr(base, headers, branch)
+            why = refusal(before, items)
+            if why:
+                print(f"  held {stack}: the same tags were offered in !{before['iid']} ({why}). "
+                      "A newer tag is offered again. To take these after all, bump the pin by hand.")
+                continue
         changed = push_bump_commit(base, headers, branch, rel_path, "".join(lines), title,
                                    reuse_branch=existing is not None)
 
