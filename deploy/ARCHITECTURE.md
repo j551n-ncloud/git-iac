@@ -115,7 +115,7 @@ sequenceDiagram
     Runner-->>GitLab: auto-deploy exits early, nothing to do
   else AUTO_STACKS has stacks
     Runner->>Proxmox: snapshot every affected host (ci-<timestamp>)
-    Proxmox-->>Runner: snapshot confirmed, older ones pruned to last 3
+    Proxmox-->>Runner: snapshot confirmed
     Runner->>Host: copy compose file + extra_files, render .env from vault
     Runner->>Host: docker compose up (recreate if the copied files changed)
     Runner->>Host: poll until every container is running + healthy

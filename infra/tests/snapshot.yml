@@ -1,0 +1,17 @@
+---
+# Runs roles/proxmox_snapshot against the fake API in
+# tests/snapshot_fake_api.py (see snapshot_e2e.sh). No Proxmox, no secret.
+# The role delegates its calls to localhost, so the host here must not be
+# named localhost in the inventory.
+- hosts: all
+  connection: local
+  gather_facts: false
+  vars:
+    proxmox_api_token_id: test@pam!stub
+    proxmox_api_token_secret: stub-secret
+    proxmox_node: stubnode
+    proxmox_vmid: 100
+  tasks:
+    - ansible.builtin.include_role:
+        name: proxmox_snapshot
+        tasks_from: "{{ from }}"

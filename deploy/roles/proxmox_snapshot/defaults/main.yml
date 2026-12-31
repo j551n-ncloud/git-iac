@@ -22,6 +22,13 @@ proxmox_snapshot_prefix: "ci"
 # slow disk-full outage.
 proxmox_snapshot_keep: 3
 
+# Whether taking a snapshot also prunes, in the same run of the role. A
+# caller turns it off when the change after the snapshot may fail: retries
+# of a broken deploy would each add a snapshot and push the last good one
+# out. It then runs tasks_from: prune.yml once the change has worked
+# (playbooks/deploy.yml does).
+proxmox_snapshot_prune: true
+
 # How long to wait for Proxmox to finish the snapshot task. Retried
 # every 5s, so 60 retries is 5 minutes.
 proxmox_snapshot_retries: 60

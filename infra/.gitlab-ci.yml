@@ -41,6 +41,7 @@ lint:
 # Tests that need no host and no secret: the restic templates rendered,
 # unit tests for restic-sqlite-dump and restic-backup-notify, backup,
 # restore, retention and check against a temporary local restic repository,
+# the LUKS filesystem step and the snapshot role against stubs,
 # and shellcheck. Runs as root in the job container, see tests/. SC1091:
 # the scripts source /etc/restic/env, which exists only on a host.
 test:
@@ -56,6 +57,7 @@ test:
     - bash tests/restic_e2e.sh
     - bash tests/luks_tang_e2e.sh
     - bash tests/luks_inside_e2e.sh
+    - bash tests/snapshot_e2e.sh
     - shellcheck -e SC1091 /tmp/restic-ci/rendered/restic-backup.sh scripts/*.sh bin/kickstart tests/*.sh
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'

@@ -12,23 +12,31 @@
 # same reason: nothing here needs facts, and gathering them would mean
 # SSHing to a host we have not snapshotted yet.
 #
+# This play only takes the snapshot. Older ones are pruned by the play
+# after the deploy, and only on hosts whose deploy worked.
+#
 # Off unless asked for. CI turns it on; a local run opts in with
 # -e snapshot_before_deploy=true.
 - name: Snapshot targets before deploying
   hosts: all
   gather_facts: false
   connection: local
+  vars:
+    proxmox_snapshot_prune: false
   tasks:
     - name: Take a pre-deploy Proxmox snapshot
       ansible.builtin.include_role:
         name: proxmox_snapshot
       # No snapshot where Proxmox can't take one (proxmox_snapshot_skip in
       # host_vars), and none when the stack filter matches nothing here.
-      when:
+      #
+      # The conditions and their vars are anchored: the prune play below
+      # must pick exactly the hosts snapshotted here.
+      when: &snapshot_when
         - snapshot_before_deploy | default(false) | bool
         - not (proxmox_snapshot_skip | default(false) | bool)
         - snapshot_stack_names | length > 0
-      vars:
+      vars: &snapshot_vars
         snapshot_all_names: >-
           {{ ((stacks | default([])) + (git_stacks | default([])))
              | map(attribute='name') | list }}
@@ -73,6 +81,27 @@
       when:
         - docker_compose_prune | default(false)
         - (stacks | default([]) | length > 0) or (git_stacks | default([]) | length > 0)
+
+# Prune only now that the deploy worked. A host whose deploy (or snapshot)
+# failed, or which could not be reached, is no longer in the run here, so
+# all its snapshots stay. Pruning before the deploy let a broken one,
+# retried a few times, push out the last good snapshot.
+#
+# Limits: the first run which succeeds keeps only the newest few again,
+# also when those hold the broken state. And scripts/deploy_gitlab.sh runs
+# deploy_gitlab_config.yml after this file, so for GitLab the prune still
+# comes before the reconfigure.
+- name: Prune old snapshots of deployed targets
+  hosts: all
+  gather_facts: false
+  connection: local
+  tasks:
+    - name: Prune pre-deploy Proxmox snapshots
+      ansible.builtin.include_role:
+        name: proxmox_snapshot
+        tasks_from: prune.yml
+      when: *snapshot_when
+      vars: *snapshot_vars
 
 # One consolidated report at the end, so the outcome of a multi-host,
 # multi-stack run doesn't have to be pieced together by scrolling back

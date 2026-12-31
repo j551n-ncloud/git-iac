@@ -300,6 +300,7 @@ the restic templates rendered, unit tests for `restic-sqlite-dump` and `restic-b
 backup, restore, a failed hook, retention and the read check against a local restic repository, and shellcheck.
 `tests/luks_tang_e2e.sh` runs the Tang move against stub `clevis` and `cryptsetup`: bind, prove, removal and every refusal.
 `tests/luks_inside_e2e.sh` runs the filesystem step against stub `blkid` and `mkfs.ext4`.
+`tests/snapshot_e2e.sh` runs `roles/proxmox_snapshot` against a fake Proxmox API: what it takes and what it prunes.
 
 **Also tested:** LXC creation, snapshots, `patch.yml`, `dist_upgrade.yml`, `gitlab_runner`,
 `k3s.yml`, the Helm values, `roles/zot`, `registry.yml`, `k3s_embedded_registry`,

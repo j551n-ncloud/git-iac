@@ -6,6 +6,9 @@ A self-hosted GitLab CI pipeline runs them.
 - A service is one `docker-compose.yml` in `compose/<name>/`.
 - `inventory/host_vars/<host>.yml` lists the stacks of a host.
 - A compose change on `main` snapshots the target and deploys only that stack.
+- Older snapshots are pruned after the deploy of that host succeeds. A failed deploy removes no snapshot.
+- The next deploy which succeeds keeps only the newest three again, whatever state they hold.
+- `scripts/deploy_gitlab.sh` prunes after the container deploy, but before its `gitlab-ctl reconfigure` step.
 
 > **Public fork.** This is a sanitized copy of a private repo. Hostnames, IP addresses
 > (RFC 5737 documentation addresses), domains and credentials are placeholders.
