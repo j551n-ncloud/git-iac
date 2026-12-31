@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Daily CVE check for the images this repo builds, opening a GitLab
-issue per affected image. Deck card 24.
+issue per affected image.
 
 Two backends, picked by CVE_BACKEND:
 
