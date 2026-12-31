@@ -88,9 +88,12 @@
 # retried a few times, push out the last good snapshot.
 #
 # Limits: the first run which succeeds keeps only the newest few again,
-# also when those hold the broken state. And scripts/deploy_gitlab.sh runs
-# deploy_gitlab_config.yml after this file, so for GitLab the prune still
-# comes before the reconfigure.
+# also when those hold the broken state. A deploy which works means any
+# stack on that host: after stack A failed three times, a deploy of stack B
+# prunes while A is still broken. A host which keeps failing or cannot be
+# reached gets one more snapshot per run, without a limit, until a deploy
+# works. And scripts/deploy_gitlab.sh runs deploy_gitlab_config.yml after
+# this file, so for GitLab the prune still comes before the reconfigure.
 - name: Prune old snapshots of deployed targets
   hosts: all
   gather_facts: false

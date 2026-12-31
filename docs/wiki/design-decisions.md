@@ -11,7 +11,7 @@ Formal records are in [docs/adr](../adr/README.md).
 | **A service is a compose file** | `deploy/compose/<name>/docker-compose.yml`, listed in the host's `host_vars` | Upstream compose files run as they are. Debugging is `docker compose logs` on the host, not a platform layer |
 | **You choose where a stack runs** | Add it to an existing LXC, or create a new one from one inventory line | Small services share a host, critical or hardware-bound ones get their own, without one container per service by force |
 | **Merge = deploy** | Push to `main` deploys only the stacks the push changed, after lint, compose-lint and preflight | One change, one predictable effect. A README-only commit deploys nothing |
-| **Snapshot before every deploy** | Proxmox snapshot of the target, the last 3 kept | A bad deploy is one snapshot rollback away |
+| **Snapshot before every deploy** | Proxmox snapshot of the target, the newest 3 kept after a successful deploy | A bad deploy is one snapshot rollback away |
 | **Rollback stays manual** | No rollback job in CI | A compromised CI should not be able to roll hosts back |
 | **Pinned images, updates as MRs** | A daily job opens one MR per stack for a newer tag. Patch and minor auto-merge, majors wait | Fixes arrive by themselves, breaking changes need a person |
 | **Root-only steps are printed, not automated** | Feature flags like `keyctl` and device passthrough are left to `pct set` as root | The API token never needs root |

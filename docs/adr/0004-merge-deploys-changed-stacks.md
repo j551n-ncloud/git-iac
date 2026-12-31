@@ -18,7 +18,7 @@
 2. lint, compose-lint and preflight must pass first.
 3. Changes to shared logic (`roles/`, `playbooks/`, `group_vars/`) do not deploy automatically. A person starts that deploy.
 4. CI does not deploy the GitLab stack, because CI runs on it.
-5. Each target gets a Proxmox snapshot before the deploy. The last 3 snapshots stay.
+5. Each target gets a Proxmox snapshot before the deploy. After a successful deploy, the newest 3 stay. A failed deploy removes none.
 6. `docker image prune -af` runs one time for each deployed host. The snapshot is the rollback, not the old images.
 
 ## Rejected options

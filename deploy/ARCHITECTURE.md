@@ -68,7 +68,7 @@ flowchart LR
   groupvars["inventory/group_vars/\nvault.yml (encrypted), all.yml"]
   role["roles/docker_stack\ncopies files, renders .env,\ndocker compose up, waits healthy"]
   gitrole["roles/git_stack\nclones/pins a repo,\noverlays pinned images"]
-  playbook["playbooks/deploy.yml\nsnapshot play + both stack roles"]
+  playbook["playbooks/deploy.yml\nsnapshot play + both stack roles + prune play"]
 
   hostvars -->|"stacks: [{name, compose_src, ...}]"| playbook
   hostvars -->|"git_stacks: [{name, repo, version, ...}]"| playbook
@@ -120,6 +120,7 @@ sequenceDiagram
     Runner->>Host: docker compose up (recreate if the copied files changed)
     Runner->>Host: poll until every container is running + healthy
     Host-->>Runner: healthy (or retries exhausted -> fail the job)
+    Runner->>Proxmox: prune to the newest 3 (only hosts that deployed)
     Runner-->>GitLab: deploy summary, one line per stack
   end
 ```
