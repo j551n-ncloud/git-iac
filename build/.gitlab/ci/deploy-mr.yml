@@ -1,0 +1,40 @@
+---
+# The merge request on services/deploy. The stages comment it mentions is in
+# .gitlab-ci.yml.
+
+# Opens/updates a merge request on services/deploy bumping whichever
+# stack's compose file already points at the image(s) just pushed.
+# Never creates a new stack there and never touches a compose file that
+# isn't already pointing at this exact registry image path - see
+# scripts/open_deploy_mr.py and README.md's naming convention.
+#
+# A human still merges that MR - this job's own reach ends at opening
+# it. Merging is what actually redeploys, via deploy's existing
+# auto-deploy, same as any other compose change.
+open-deploy-mr:
+  extends: .main_only
+  stage: open-mr
+  image: python:3.12-slim
+  # Writes branches and merge requests on another project. Two of these
+  # running at once would race the same build/<name> branch, so they
+  # serialise - a separate group from registry-build, since this job
+  # touches no registry and there's no reason for it to queue behind a
+  # long image build.
+  resource_group: deploy-mr
+  # No `needs:` on purpose - see the open-mr stage comment. Both
+  # producers of built_images.env / built_submodules.tsv are listed
+  # here, and a job that didn't run simply contributes no artifacts.
+  # Listing only build-and-push meant a manual rebuild pushed new images
+  # to the registry and then opened nothing: the one path where you are
+  # already recovering from something was the one where the handover
+  # silently stopped.
+  dependencies:
+    - build-and-push
+    - rebuild
+  before_script:
+    # pyyaml: open_deploy_mr.py parses deploy's host_vars to find the
+    # git_stacks entry matching a submodule. Read-only - the edit itself
+    # is a line change, so the file's comments survive.
+    - pip install --quiet requests pyyaml
+  script:
+    - python3 scripts/open_deploy_mr.py

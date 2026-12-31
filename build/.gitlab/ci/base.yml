@@ -1,0 +1,162 @@
+---
+# Hidden blocks which jobs in several files use. .main_only stays in
+# .gitlab-ci.yml, next to the workflow rules. The CI/CD variables are in the
+# header there, and the manual rebuild mentioned below is in build.yml.
+
+# SSH identity for the private submodule, used as a before_script step here
+# and by the two scheduled jobs in .gitlab/ci/.
+.ssh_setup:
+  - eval "$(ssh-agent -s)" >/dev/null
+  - |
+    if [ -z "${GIT_SSH_PRIVATE_KEY:-}" ]; then
+      echo "GIT_SSH_PRIVATE_KEY is empty - needed to fetch the private projects/dashboard submodule over SSH." >&2
+      exit 1
+    fi
+  - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+  # File-type variables are written by the runner with mode 0666 -
+  # ssh-add refuses a world-accessible private key outright
+  # ("UNPROTECTED PRIVATE KEY FILE ... This private key will be
+  # ignored"), same gotcha services/deploy already hit for its own
+  # SSH_PRIVATE_KEY. Copy to a 0600 file rather than adding in place.
+  - install -m 600 "$GIT_SSH_PRIVATE_KEY" ~/.ssh/build_key
+  - ssh-add ~/.ssh/build_key
+  # github.com is the only host reached here, and unlike the LAN
+  # targets services/deploy connects to, it publishes stable host
+  # keys worth pinning. ssh-keyscan is not verification on its own
+  # (it trusts the first answer), but it does stop the fetch from
+  # accepting a changed key later, which blanket StrictHostKeyChecking
+  # no never would.
+  - ssh-keyscan -t rsa,ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+  - ssh-keyscan -p 2224 -t rsa,ed25519 ssh.gitlab.example.com >> ~/.ssh/known_hosts 2>/dev/null
+
+# Everything an image build needs before it can build anything: the
+# docker daemon, an SSH identity for the private submodule, a clean
+# submodule checkout, and a registry login. Shared by the automatic job
+# and the manual rebuild below, so the two cannot drift.
+#
+# ghcr.io/example-org/build-ci-image (source: the ci-image/ submodule,
+# same GitHub repo + Actions that build deploy-ci-image for
+# services/deploy, just a different Dockerfile in it) - docker CLI,
+# git and openssh-client all baked in, so this doesn't `apk add` on
+# every run. docker:27-dind is still the actual daemon this talks to;
+# the job image only needs the client plus git/ssh for the submodule
+# fetch below.
+.image_build:
+  image: ghcr.io/example-org/build-ci-image:latest
+  services:
+    # if-not-present, not the runner's default `always` - this image
+    # changes rarely, and re-pulling ~230MB before every job just to
+    # then wait up to 30s for "services to be up and running" adds
+    # real time for no benefit once it's already cached on
+    # the k3s node. build-ci-image itself still pulls :latest fresh
+    # (the job's own `image:` isn't touched here) since a fix pushed
+    # there should take effect on the very next run.
+    - name: docker:27-dind
+      pull_policy: if-not-present
+      # DOCKER_TLS_CERTDIR="" alone isn't enough: without --tls=false
+      # too, dockerd still binds successfully but deliberately delays
+      # its own startup to show a "binding without --tlsverify is
+      # insecure" deprecation warning ("Startup is intentionally being
+      # slowed down to show this message") - a real, variable delay
+      # that can outlast whatever window the job has before it tries
+      # to connect. Passing both together, confirmed locally, starts
+      # clean and fast with no warning at all.
+      command: ["--tls=false"]
+  # Serialises the automatic builds: two pushes landing close together
+  # must finish in order, because open_deploy_mr.py writes whatever ref
+  # it gets and an older build finishing last would pin the older
+  # image. The manual `rebuild` overrides this with its own group
+  # (registry-rebuild), so one automatic and one manual build can run at
+  # the same time. That is only safe when each job has its own workspace
+  # and Docker daemon (a k3s pod with its own dind, for example).
+  #
+  # Deliberately NOT `interruptible: true`, which is the reflex here
+  # and is wrong: detect-changes only ever diffs its own push range, so
+  # cancelling a superseded pipeline means the submodule bump it was
+  # carrying is never built by anything, and the next pipeline's range
+  # starts after it. Serialise, don't cancel.
+  resource_group: registry-build
+  variables:
+    # No TLS between this job and its own dind sidecar, deliberately.
+    # This isn't a shared daemon anyone else can reach - it's a
+    # throwaway service on this one job's own private per-build
+    # network, torn down when the job ends. TLS here buys no real
+    # security and its cert generation is a race: the service can
+    # accept TCP connections before /certs/client/ca.pem actually
+    # exists ("unable to resolve docker endpoint: open
+    # /certs/client/ca.pem: no such file or directory"), which is
+    # exactly the class of flake this pipeline can't afford more of.
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+    # GitLab's own automatic submodule checkout happens during "Getting
+    # source", before before_script (and therefore before any ssh-agent
+    # setup) ever runs - it has no way to authenticate to a private
+    # submodule like projects/dashboard and just fails outright ("cannot
+    # run ssh: No such file or directory" on the old docker:27 image,
+    # which had no ssh client either). Disabling it here and doing it
+    # ourselves in before_script, after the key is loaded, is the only
+    # order that actually works.
+    GIT_SUBMODULE_STRATEGY: none
+  before_script:
+    - !reference [.ssh_setup]
+    # GitLab Runner's own local object-cache reuse for repeated clones
+    # on the same runner surfaces as a file:// transport attempt during
+    # recursive submodule fetches - git 2.38+ blocks that by default
+    # (CVE-2022-39253 hardening: "fatal: transport 'file' not allowed").
+    # Single-purpose trusted runner, only ever fetching this project's
+    # own registered submodules - safe to re-allow.
+    - git config --global protocol.file.allow always
+    # The former LXC runner reused its workspace across job runs (this
+    # repo's default GIT_STRATEGY is fetch, not clone); on the Kubernetes
+    # executor every job starts in a fresh pod, so this is now a cheap
+    # safety net. A submodule left in a
+    # broken state by an earlier failed attempt (a stale gitlink, a
+    # remote missing because a prior run got killed mid-fetch) would
+    # otherwise poison every run after it. Deinit + wipe first so this
+    # always starts from a clean slate, regardless of what an earlier
+    # run in this same workspace left behind.
+    - git submodule deinit -f --all
+    - rm -rf .git/modules
+    - git submodule sync
+    - git submodule update --init
+    # Registry login. scripts/registry.py picks the registry (REGISTRY_*,
+    # the old HARBOR_*, or GitLab's own) and fails with a readable message
+    # when something is missing. Two steps, so a failure is not swallowed
+    # by eval.
+    - |
+      set -eu
+      reg_env="$(python3 scripts/registry.py --export)"
+      eval "$reg_env"
+      echo "registry: $REGISTRY_REPO (from $REGISTRY_SOURCE)"
+      echo "$REGISTRY_PASSWORD" | docker login "$REGISTRY_URL" -u "$REGISTRY_USER" --password-stdin
+    # A buildkit builder, so build-images.sh can keep a layer cache in
+    # the registry itself. buildx's default "docker" driver cannot export a
+    # registry cache at all, hence docker-container. Failure here is
+    # not fatal: build-images.sh checks for a working builder and falls
+    # back to a plain uncached build, so a missing or broken buildx
+    # makes this pipeline slow rather than red.
+    #
+    # network=host: the builder is its own container inside dind and pushes
+    # to the registry itself. On dind's network it would get Docker's generated
+    # /etc/hosts and miss the runner's host alias for the registry;
+    # with host networking it shares dind's, which has it.
+    - |
+      if [ "${BUILD_CACHE:-true}" = "true" ]; then
+        docker buildx create --name registry-cache --driver docker-container --driver-opt network=host --use >/dev/null 2>&1 \
+          || echo "buildx unavailable - builds will run uncached."
+      fi
+  after_script:
+    # Dangling images only, same as roles/docker_stack's routine prune
+    # in services/deploy - the deps/builder stages' intermediate layers
+    # never get pushed but still pile up on this runner's disk over
+    # repeated builds otherwise. `docker image prune` (not the broader
+    # `system prune`, which also touches networks/build cache) never
+    # removes a tagged image, including the one(s) just built and
+    # pushed - only untagged, unreferenced layers. Reclaiming
+    # tagged-but-unused images (`-a`) is a manual, visibility-first
+    # operation elsewhere in this fleet (fleet-report), never
+    # automatic - same rule here.
+    #
+    # In after_script so it still runs when the build itself failed,
+    # which is exactly when a half-finished layer pile gets left behind.
+    - docker image prune -f || true

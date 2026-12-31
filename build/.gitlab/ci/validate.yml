@@ -1,0 +1,57 @@
+---
+# The checks, the only jobs which also run on merge requests.
+
+# The scripts below decide what gets built and what gets written to
+# services/deploy, and until this job existed the only way to exercise a
+# change to either was to push it to main - which is also the thing that
+# pushes to the registry and opens merge requests there. stdlib unittest only,
+# no pytest, so this needs nothing installed beyond an interpreter.
+#
+# Runs on merge requests too, like `gitleaks` and unlike the rest. That is
+# the point: it is safe on a pipeline with none of the protected
+# variables, because it touches no registry and no API.
+#
+# build-ci-image, not alpine/git + apk: the tests shell out to git and
+# need python3, py3-yaml and py3-requests, which that image now bakes in
+# (deploy-ci-image's Dockerfile.build), so this job installs nothing.
+# The apk add it used to run once stalled on a mirror fetch with its
+# output in /dev/null and held the whole pipeline for 16 minutes; the
+# timeout turns any such hang into a fast, visible failure instead.
+#
+# py3-requests is needed to import open_deploy_mr.py at all, not just to
+# reach the network: it imports requests at module scope, and the tests
+# load the module to exercise it against a stub.
+test:
+  stage: validate
+  image:
+    name: ghcr.io/example-org/build-ci-image:latest
+    entrypoint: [""]
+  timeout: 5m
+  script:
+    - python3 -m unittest discover -s tests -v
+  # Runs in every pipeline the workflow allows, merge requests included -
+  # except the CVE schedule, which has no source to test and would just
+  # burn a runner nightly.
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - when: on_success
+
+# Secrets in commits: the commits of a merge request, the whole history on
+# main.
+gitleaks:
+  stage: validate
+  image:
+    name: ghcr.io/gitleaks/gitleaks:v8.30.1
+    entrypoint: [""]
+  script:
+    - |
+      if [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ]; then
+        gitleaks git --redact --no-banner --log-opts="$CI_MERGE_REQUEST_DIFF_BASE_SHA..$CI_COMMIT_SHA" .
+      else
+        gitleaks git --redact --no-banner .
+      fi
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - when: on_success

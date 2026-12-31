@@ -90,6 +90,20 @@ CAUTION: Do not move a pointer backwards. The pipeline stays green, but the imag
 
 The merge of this request starts the automatic deploy of `deploy`.
 
+### Where the pipeline is
+
+`.gitlab-ci.yml` includes the other files.
+
+| File | Contents |
+|---|---|
+| `.gitlab-ci.yml` | CI/CD variables, includes, stages, workflow rules, defaults, `.main_only` |
+| `.gitlab/ci/base.yml` | `.ssh_setup`, `.image_build` |
+| `.gitlab/ci/validate.yml` | `test`, `gitleaks` |
+| `.gitlab/ci/build.yml` | `detect-changes`, `build-and-push`, `rebuild`, `trivy-check` |
+| `.gitlab/ci/deploy-mr.yml` | `open-deploy-mr` |
+| `.gitlab/ci/cve-scan.yml` | `cve-scan`, `cve-scan-harbor` |
+| `.gitlab/ci/submodule-check.yml` | `submodule-check` |
+
 ### How an image gets its name and tag
 
 `discover-images.sh` gives an image the name of its submodule.
@@ -264,7 +278,7 @@ Change these fixed values:
 | `.gitlab-ci.yml`, `.gitlab/ci/*.yml` | the job image `ghcr.io/example-org/build-ci-image:latest` |
 | `.gitlab-ci.yml`, `.gitlab/ci/*.yml` | the `ssh-keyscan` line naming `ssh.gitlab.example.com` port 2224 |
 | `tests/` | expected tags are spelled `registry.example.com/library/...` |
-| `.gitlab-ci.yml`, `.gitlab/ci/cve-scan.yml` | the pinned `aquasec/trivy` tag |
+| `.gitlab/ci/build.yml`, `.gitlab/ci/cve-scan.yml` | the pinned `aquasec/trivy` tag |
 | `vault.yml.example` | copy to `vault.yml` (gitignored) and fill in |
 
 All other settings are CI/CD variables. The header of `.gitlab-ci.yml` explains them, and no tracked file contains their values:
@@ -295,7 +309,7 @@ So the tests run the scripts directly:
 - `fake_gitlab.py` replaces the API.
 - `test_build_images.py` replaces `docker`, and `test_trivy.py` replaces `trivy`.
 - `test_registry.py` covers the registry settings: new names, the old `HARBOR_*` names, and the image paths of GitLab, Harbor and zot.
-- `test_pipeline.py` checks properties of `.gitlab-ci.yml` that an edit can remove without a visible error.
+- `test_pipeline.py` checks properties of the pipeline (`.gitlab-ci.yml` and its includes) that an edit can remove without a visible error.
 
 ## License
 

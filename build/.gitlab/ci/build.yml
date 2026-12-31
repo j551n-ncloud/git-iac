@@ -1,0 +1,224 @@
+---
+# Which submodules moved, the automatic and manual image builds, and the
+# Trivy check of what they pushed.
+
+# Finds which submodules moved in this push, then every buildable image
+# inside each one (scripts/discover-images.sh - any directory with a
+# Dockerfile, images.txt no longer exists to hand-maintain). A submodule
+# shows up in `git diff --name-only` as a change to its own path (the
+# gitlink entry), not to any file inside it, so this never needs to
+# recurse into the submodules themselves to detect the change - and
+# can't tell which subpath inside one changed, which is exactly why a
+# multi-image submodule like dashboard rebuilds all its images together
+# whenever its pointer moves, not just the one that actually changed.
+detect-changes:
+  stage: detect
+  # alpine/git's own image ENTRYPOINT is `git`, so without overriding
+  # it here the runner's script execution becomes `git sh -c "..."` -
+  # "git: 'sh' is not a git command." Blank entrypoint lets the
+  # runner's normal shell invocation through instead.
+  extends: .main_only
+  image:
+    name: alpine/git:latest
+    entrypoint: [""]
+  script:
+    - |
+      set -eu
+      # Same CI_COMMIT_BEFORE_SHA handling as services/deploy's
+      # detect-changes: all-zeros on a branch's first push, stale after
+      # a force-push - fall back to the commit's own parent either way.
+      base="${CI_COMMIT_BEFORE_SHA:-}"
+      case "$base" in
+        ''|0000000000000000000000000000000000000000) base="" ;;
+      esac
+      if [ -n "$base" ] && git cat-file -e "${base}^{commit}" 2>/dev/null; then
+        range="${base}..${CI_COMMIT_SHA}"
+      else
+        range="${CI_COMMIT_SHA}~1..${CI_COMMIT_SHA}"
+      fi
+      echo "diff range: $range"
+      git diff --name-only "$range" > changed.txt
+      sed 's/^/  /' changed.txt
+    - |
+      set -eu
+      # Which of the changed paths are actually submodule gitlinks
+      # (from .gitmodules), vs. an ordinary file change (this file,
+      # README.md) that isn't a build trigger. Deliberately stops here -
+      # this job doesn't check out submodule content (dashboard is private
+      # and needs an SSH identity to fetch at all, see build-and-push),
+      # so it can only ever know a submodule's *pointer* moved, not
+      # what's actually inside it. Turning that into "which images
+      # need building" needs the real file tree, which is why
+      # build-and-push does that part itself, right after its own
+      # (already SSH-authenticated) submodule checkout.
+      git config -f .gitmodules --get-regexp 'submodule\..*\.path' 2>/dev/null \
+        | awk '{print $2}' > all_submodules.txt
+      grep -Fxf all_submodules.txt changed.txt > changed_submodules.txt || true
+      echo "changed submodules: $(tr '\n' ' ' < changed_submodules.txt)"
+  artifacts:
+    paths:
+      - changed_submodules.txt
+    expire_in: 1 hour
+
+# Builds whatever the push changed. The build loop itself lives in
+# scripts/build-images.sh rather than inline here, so that this job and
+# `rebuild` below run the same code and so it can be tested without a
+# runner (tests/test_build_images.py).
+build-and-push:
+  extends:
+    - .image_build
+    - .main_only
+  stage: build
+  needs:
+    - test
+    - detect-changes
+  script:
+    - sh scripts/build-images.sh changed_submodules.txt
+  # Plain path artifact, not a `dotenv` report - open-deploy-mr reads
+  # this file directly (scripts/open_deploy_mr.py's load_built_images),
+  # it never relied on GitLab's own dotenv variable-injection between
+  # jobs. That distinction matters: dotenv's key validation rejects
+  # hyphens ("Key can contain only letters, digits and '_'"), and image
+  # names here (docs-site, dashboard-api, ...) have them.
+  artifacts:
+    paths:
+      - built_images.env
+      # The git-stack half of the same handover: which submodules moved
+      # and to which full commit, so open_deploy_mr.py can bump a
+      # `version:` pin as well as an `image:` tag.
+      - built_submodules.tsv
+    expire_in: 1 hour
+
+# The manual counterpart, the way `deploy` is to `auto-deploy` in
+# services/deploy. Without it the only way to rebuild anything is an
+# empty submodule bump, which is a lie in the history of whichever repo
+# you push it to.
+#
+# Run pipeline > Variables, or the API's `variables`:
+#   REBUILD_SUBMODULES="docs-site"          just that one
+#   REBUILD_SUBMODULES="docs-site dashboard"   several
+#   (unset)                              every registered submodule
+#   FORCE_REBUILD="true"                 also rebuild tags the registry has
+#
+# FORCE_REBUILD is the one that needs thought. Tags here are the
+# submodule's own commit SHA, so without it a rebuild of unchanged
+# source is correctly a no-op. With it, an existing tag ends up
+# pointing at different bytes - which is sometimes exactly right (the
+# same source rebuilt against a patched base image is a genuinely
+# different artifact) and is sometimes rewriting history under a stack
+# that already deployed that tag. Off by default for that reason.
+rebuild:
+  extends: .image_build
+  stage: build
+  # Its own lock, not registry-build, so a manual rebuild does not queue
+  # behind automatic builds. Two manual rebuilds still run one at a time.
+  # Don't rebuild a submodule while an automatic build of a new commit of
+  # it runs: whichever finishes last sets the deploy MR's ref.
+  resource_group: registry-rebuild
+  needs:
+    - test
+  variables:
+    REBUILD_SUBMODULES: ""
+    FORCE_REBUILD: "false"
+  script:
+    - |
+      set -eu
+      if [ -n "${REBUILD_SUBMODULES:-}" ]; then
+        : > rebuild_submodules.txt
+        for name in $REBUILD_SUBMODULES; do
+          path="projects/$name"
+          if [ ! -d "$path" ]; then
+            echo "no such submodule: $path" >&2
+            echo "registered: $(git config -f .gitmodules --get-regexp 'submodule\..*\.path' | awk '{print $2}' | tr '\n' ' ')" >&2
+            exit 1
+          fi
+          echo "$path" >> rebuild_submodules.txt
+        done
+      else
+        git config -f .gitmodules --get-regexp 'submodule\..*\.path' \
+          | awk '{print $2}' > rebuild_submodules.txt
+      fi
+      echo "rebuilding: $(tr '\n' ' ' < rebuild_submodules.txt)"
+    - sh scripts/build-images.sh rebuild_submodules.txt
+  artifacts:
+    paths:
+      - built_images.env
+      # The git-stack half of the same handover: which submodules moved
+      # and to which full commit, so open_deploy_mr.py can bump a
+      # `version:` pin as well as an `image:` tag.
+      - built_submodules.tsv
+    expire_in: 1 hour
+  # allow_failure so an un-run manual job leaves the pipeline green
+  # rather than "blocked". services/deploy's manual `deploy` job omits
+  # this, but that one is the normal way to deploy something; this is a
+  # recovery lever that should sit unused for months at a time.
+  rules:
+    # Not covered by .main_only - this job extends .image_build only - so
+    # it needs the schedule guard itself. A scheduled pipeline still has
+    # CI_COMMIT_BRANCH == main, and this is the job that force-rebuilds
+    # and overwrites registry tags. Manual means it would not fire on its
+    # own, but it has no business being offered on a CVE-scan pipeline.
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: manual
+      allow_failure: true
+
+# Trivy on the images build-and-push (or rebuild) just pushed, scanned
+# straight from the registry: no docker daemon, no pull, only the
+# registry credentials scripts/registry.py already resolves. Output is the
+# job log (top findings per image) and trivy-reports/*.json as artifacts.
+#
+# REPORT ONLY by default: allow_failure, so a finding shows as a warning
+# and the merge request still opens. Set TRIVY_FAIL_ON=CRITICAL (or
+# CRITICAL,HIGH) and the job fails instead, which stops the pipeline
+# before open-deploy-mr: the images are already in the registry, but
+# nothing proposes to deploy them. TRIVY_CHECK=false skips the job.
+#
+# aquasec/trivy rather than build-ci-image, which has no trivy. That image
+# is alpine without python, and the two small scripts here are python, so
+# it adds python3 on start (apk, a few seconds). If you would rather not
+# depend on a mirror at job time, bake trivy into your CI image and point
+# `image:` at it. Version is pinned on purpose: check
+# https://github.com/aquasecurity/trivy/releases and its security
+# advisories before bumping or first use.
+#
+# The vulnerability database comes from ghcr.io, which rate limits; it is
+# kept in the CI cache (TRIVY_CACHE_DIR). A Kubernetes executor needs
+# distributed cache configured on the runner for that to persist.
+trivy-check:
+  stage: check
+  image:
+    name: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+    entrypoint: [""]
+  # Not waiting on a manual job: stage order does that, like open-deploy-mr,
+  # and `dependencies` collects artifacts from whichever builder ran.
+  dependencies:
+    - build-and-push
+    - rebuild
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+    TRIVY_CACHE_DIR: "$CI_PROJECT_DIR/.trivycache"
+  timeout: 20m
+  cache:
+    key: trivy-db
+    paths:
+      - .trivycache/
+  before_script:
+    - apk add --no-cache python3
+  script:
+    - sh scripts/trivy-check.sh built_images.env
+  artifacts:
+    when: always
+    paths:
+      - trivy-reports/
+    expire_in: 1 week
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $TRIVY_CHECK == "false"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $TRIVY_FAIL_ON'
+      allow_failure: false
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      allow_failure: true
