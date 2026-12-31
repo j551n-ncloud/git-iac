@@ -43,7 +43,8 @@ class Resp:
 
 class FakeGitLab:
     """Branches as {name: file content}, MRs and issues as lists. Refuses
-    start_branch on a branch that exists, as the real Commits API does."""
+    start_branch on a branch that exists, as the real Commits API does.
+    User 1 is the script: it opens the MRs and closes the caught-up ones."""
 
     def __init__(self):
         self.branches = {"main": "old"}
@@ -60,7 +61,13 @@ class FakeGitLab:
             ref = params["ref"]
             return Resp(200, text=self.branches[ref]) if ref in self.branches else Resp(404)
         if url.endswith("/merge_requests"):
-            return Resp(200, [m for m in self.mrs if m["state"] == "opened"])
+            mrs = [m for m in self.mrs if params.get("state") in (None, m["state"])]
+            if "source_branch" in params:
+                mrs = [m for m in mrs if m["source_branch"] == params["source_branch"]]
+            # ordered and cut as asked, GitLab's defaults are created_at, desc, 20
+            mrs = sorted(mrs, key=lambda m: m[params.get("order_by", "created_at")],
+                         reverse=params.get("sort", "desc") == "desc")
+            return Resp(200, mrs[:params.get("per_page", 20)])
         if "/merge_requests/" in url:
             iid = int(url.rsplit("/", 1)[1])
             return Resp(200, next(m for m in self.mrs if m["iid"] == iid))
@@ -84,7 +91,9 @@ class FakeGitLab:
             return Resp(201, {})
         if url.endswith("/merge_requests"):
             mr = {"iid": len(self.mrs) + 1, "state": "opened", "sha": "abc",
+                  "created_at": len(self.mrs) + 1,
                   "source_branch": data["source_branch"], "title": data["title"],
+                  "description": data["description"], "author": {"id": 1},
                   "head_pipeline": {"status": "running"},
                   "merge_when_pipeline_succeeds": False}
             self.mrs.append(mr)
@@ -105,7 +114,7 @@ class FakeGitLab:
         kind = self.mrs if "/merge_requests/" in url else self.issues
         item = next(x for x in kind if x["iid"] == int(url.rsplit("/", 1)[1]))
         if data.get("state_event") == "close":
-            item["state"] = "closed"
+            item.update(state="closed", closed_by={"id": 1})
         if "title" in data:
             item["title"] = data["title"]
         return Resp(200, item)
@@ -119,6 +128,13 @@ class VersionTest(unittest.TestCase):
         for tag in ("2.0.0-rc1", "1.2.3-beta", "2.45.0-windowsltsc2025-amd64", "2.45.0-linux-arm64",
                     "latest", "sha-abc1234", "release-x"):
             self.assertIsNone(self.m.parse_version(tag), tag)
+
+    def test_the_short_python_prereleases_are_never_versions(self):
+        for tag in ("3.16.0a3-alpine3.25", "3.16.0b1", "3.16.0A3"):
+            self.assertIsNone(self.m.parse_version(tag), tag)
+        # openssl's letter releases and a build behind a separator stay versions
+        for tag in ("1.1.1a", "2.4.1-b12", "3.15.3-alpine3.25"):
+            self.assertIsNotNone(self.m.parse_version(tag), tag)
 
     def test_plain_and_suffixed_versions_parse(self):
         self.assertEqual(self.m.parse_version("v2.19.2"), ((2, 19, 2), ()))
@@ -154,6 +170,11 @@ class LatestTagTest(unittest.TestCase):
     def test_picks_the_newest_stable_tag(self):
         self.assertEqual(self.latest("1.2.3", ["1.2.3", "1.2.9", "1.10.0", "2.0.0-rc1", "latest"]),
                          ("1.10.0", None))
+
+    def test_a_python_alpha_is_no_upgrade(self):
+        """python:3.13.18-alpine went to 3.16.0a2 by itself on 2026-11-30."""
+        tags = ["3.16.0a3-alpine3.25", "3.15.3-alpine3.25", "3.15.2-alpine3.25"]
+        self.assertEqual(self.latest("3.15.2-alpine3.25", tags), ("3.15.3-alpine3.25", None))
 
     def test_current_newest_means_nothing_to_do(self):
         self.assertEqual(self.latest("1.10.0", ["1.2.3", "1.10.0"]), (None, None))
@@ -360,6 +381,17 @@ class SyncTest(unittest.TestCase):
         ref = self.m.ImageRef("app", self.file, 3, "docker.io", "o/a", "1.2.3", False, "o/a:1.2.3")
         return {"app": [self.m.Outdated(ref, latest)]}
 
+    def two_outdated(self, **latest):
+        """Images o/a and o/b, only the ones named are behind."""
+        self.file.write_text("services:\n  a:\n    image: o/a:1.2.3\n  b:\n    image: o/b:2.0.0\n")
+        pins = {"a": (3, "1.2.3"), "b": (5, "2.0.0")}
+        items = []
+        for name, tag in latest.items():
+            line, pin = pins[name]
+            ref = self.m.ImageRef("app", self.file, line, "docker.io", f"o/{name}", pin, False, f"o/{name}:{pin}")
+            items.append(self.m.Outdated(ref, tag))
+        return {"app": items}
+
     def test_a_minor_bump_edits_only_its_line_and_queues_auto_merge(self):
         self.m.sync_mrs(self.outdated("1.3.0"))
         self.assertEqual(self.gl.branches["image-update/app"],
@@ -382,6 +414,68 @@ class SyncTest(unittest.TestCase):
         self.m.sync_mrs(self.outdated("1.3.0"))
         self.m.sync_mrs({})
         self.assertEqual(self.gl.mrs[0]["state"], "closed")
+
+    def test_a_bump_a_person_closed_is_not_offered_again(self):
+        self.m.sync_mrs(self.outdated("1.3.0"))
+        self.gl.mrs[0].update(state="closed", closed_by={"id": 2})
+        self.gl.log.clear()
+        self.m.sync_mrs(self.outdated("1.3.0"))
+        self.assertEqual(len(self.gl.mrs), 1)
+        self.assertEqual(self.gl.log, [])   # its branch stays, so it can be reopened
+        self.m.sync_mrs(self.outdated("1.3.1"))   # a newer tag is a new offer
+        self.assertEqual([m["state"] for m in self.gl.mrs], ["closed", "opened"])
+        self.assertIn("auto-merge", self.gl.log)
+
+    def test_a_bump_which_was_merged_and_taken_back_is_not_offered_again(self):
+        self.m.sync_mrs(self.outdated("1.3.0"))
+        self.gl.mrs[0]["state"] = "merged"
+        self.m.sync_mrs(self.outdated("1.3.0"))
+        self.assertEqual(len(self.gl.mrs), 1)
+
+    def test_a_bump_this_script_closed_itself_is_offered_again(self):
+        """A tag list which lacks the tag for a day closes the MR as caught up."""
+        self.m.sync_mrs(self.outdated("2.0.0"))
+        self.m.sync_mrs({})
+        self.assertEqual(self.gl.mrs[0]["state"], "closed")
+        self.m.sync_mrs(self.outdated("2.0.0"))
+        self.assertEqual([m["state"] for m in self.gl.mrs], ["closed", "opened"])
+
+    def test_a_merged_bump_stays_held_when_one_image_is_taken_back(self):
+        self.m.sync_mrs(self.two_outdated(a="1.3.0", b="2.1.0"))
+        self.gl.mrs[0]["state"] = "merged"
+        self.m.sync_mrs(self.two_outdated(a="1.3.0"))
+        self.assertEqual(len(self.gl.mrs), 1)
+
+    def test_a_closed_bump_stays_held_when_one_image_is_bumped_by_hand(self):
+        self.m.sync_mrs(self.two_outdated(a="1.3.0", b="2.1.0"))
+        self.gl.mrs[0].update(state="closed", closed_by={"id": 2})
+        self.m.sync_mrs(self.two_outdated(a="1.3.0"))
+        self.assertEqual(len(self.gl.mrs), 1)
+
+    def test_a_tag_offered_for_another_image_is_a_new_offer(self):
+        self.m.sync_mrs(self.two_outdated(a="1.3.0", b="2.1.0"))
+        self.gl.mrs[0].update(state="closed", closed_by={"id": 2})
+        self.m.sync_mrs(self.two_outdated(a="2.1.0"))
+        self.assertEqual(len(self.gl.mrs), 2)
+
+    def test_a_newer_tag_for_one_image_is_a_new_offer(self):
+        self.m.sync_mrs(self.two_outdated(a="1.3.0", b="2.1.0"))
+        self.gl.mrs[0].update(state="closed", closed_by={"id": 2})
+        self.m.sync_mrs(self.two_outdated(a="1.3.0", b="2.2.0"))
+        self.assertEqual(len(self.gl.mrs), 2)
+
+    def test_the_newest_earlier_mr_decides(self):
+        for tag in ("1.3.0", "1.3.1"):
+            self.m.sync_mrs(self.outdated(tag))
+            self.gl.mrs[-1].update(state="closed", closed_by={"id": 2})
+        self.m.sync_mrs(self.outdated("1.3.1"))
+        self.assertEqual(len(self.gl.mrs), 2)
+
+    def test_a_closed_bump_without_a_closer_is_offered_again(self):
+        self.m.sync_mrs(self.outdated("1.3.0"))
+        self.gl.mrs[0].update(state="closed", closed_by=None)
+        self.m.sync_mrs(self.outdated("1.3.0"))
+        self.assertEqual(len(self.gl.mrs), 2)
 
     def test_a_registry_failure_does_not_close_the_open_mr(self):
         """No tag list this run means unknown, not up to date."""
