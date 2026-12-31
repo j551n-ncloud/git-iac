@@ -138,6 +138,7 @@ flowchart TD
   subgraph validate["validate — every push + every MR"]
     lint[lint: playbook syntax-check]
     complint["compose-lint: docker compose config\non every compose/*/docker-compose.yml"]
+    leaks["gitleaks: no secrets in the commits"]
     preflight["preflight: real inventory load,\nvault decrypt, every invariant checked"]
     detect["detect-changes: diff since last push\n-> AUTO_STACKS / AUTO_HOSTS"]
   end
@@ -161,7 +162,7 @@ flowchart TD
   class manual,freport manualjob
 ```
 
-Every job outside `check` (`lint`, `compose-lint`, `preflight`,
+Every job outside `check` (`lint`, `compose-lint`, `gitleaks`, `preflight`,
 `detect-changes`, `deploy`, `auto-deploy`) carries a
 `$CI_PIPELINE_SOURCE == "schedule"` -> `when: never` guard first in its
 `rules:`, so the daily image-check schedule (or any future one) can

@@ -287,6 +287,31 @@ compose-lint:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
+# Secrets in commits: the commits of a merge request, the whole history on
+# main. Ignored files (.proxmox.json, .vault_pass.txt) are not in the clone.
+# The same job as in infra/.
+gitleaks:
+  stage: validate
+  image:
+    name: ghcr.io/gitleaks/gitleaks:v8.30.1
+    entrypoint: [""]
+  tags:
+    - docker
+  variables:
+    GIT_DEPTH: 0
+  script:
+    - |
+      if [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ]; then
+        gitleaks git --redact --no-banner --log-opts="$CI_MERGE_REQUEST_DIFF_BASE_SHA..$CI_COMMIT_SHA" .
+      else
+        gitleaks git --redact --no-banner .
+      fi
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
 # Asserts the inventory and vars actually resolve and that every stack's
 # compose file and secret template are present and render. Catches the
 # silent class of failure where vars go missing and every host is

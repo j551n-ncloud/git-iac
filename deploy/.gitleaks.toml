@@ -1,0 +1,11 @@
+# gitleaks (job in .gitlab-ci.yml): the default rules, minus container
+# image lines. generic-api-key can read an image such as
+# "valkey/valkey:7.2.14-alpine" as a key with a value. That fails the scan
+# of main, or a merge request which bumps such an image.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "image: lines name an image and a tag, no secret"
+regexTarget = "line"
+regexes = ['''^\s*image:\s''']
