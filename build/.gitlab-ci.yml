@@ -257,6 +257,32 @@ detect-changes:
       - changed_submodules.txt
     expire_in: 1 hour
 
+# SSH identity for the private submodule, used as a before_script step here
+# and by the two scheduled jobs in .gitlab/ci/.
+.ssh_setup:
+  - eval "$(ssh-agent -s)" >/dev/null
+  - |
+    if [ -z "${GIT_SSH_PRIVATE_KEY:-}" ]; then
+      echo "GIT_SSH_PRIVATE_KEY is empty - needed to fetch the private projects/dashboard submodule over SSH." >&2
+      exit 1
+    fi
+  - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+  # File-type variables are written by the runner with mode 0666 -
+  # ssh-add refuses a world-accessible private key outright
+  # ("UNPROTECTED PRIVATE KEY FILE ... This private key will be
+  # ignored"), same gotcha services/deploy already hit for its own
+  # SSH_PRIVATE_KEY. Copy to a 0600 file rather than adding in place.
+  - install -m 600 "$GIT_SSH_PRIVATE_KEY" ~/.ssh/build_key
+  - ssh-add ~/.ssh/build_key
+  # github.com is the only host reached here, and unlike the LAN
+  # targets services/deploy connects to, it publishes stable host
+  # keys worth pinning. ssh-keyscan is not verification on its own
+  # (it trusts the first answer), but it does stop the fetch from
+  # accepting a changed key later, which blanket StrictHostKeyChecking
+  # no never would.
+  - ssh-keyscan -t rsa,ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+  - ssh-keyscan -p 2224 -t rsa,ed25519 ssh.gitlab.example.com >> ~/.ssh/known_hosts 2>/dev/null
+
 # Everything an image build needs before it can build anything: the
 # docker daemon, an SSH identity for the private submodule, a clean
 # submodule checkout, and a registry login. Shared by the automatic job
@@ -326,28 +352,7 @@ detect-changes:
     # order that actually works.
     GIT_SUBMODULE_STRATEGY: none
   before_script:
-    - eval "$(ssh-agent -s)" >/dev/null
-    - |
-      if [ -z "${GIT_SSH_PRIVATE_KEY:-}" ]; then
-        echo "GIT_SSH_PRIVATE_KEY is empty - needed to fetch the private projects/dashboard submodule over SSH." >&2
-        exit 1
-      fi
-    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
-    # File-type variables are written by the runner with mode 0666 -
-    # ssh-add refuses a world-accessible private key outright
-    # ("UNPROTECTED PRIVATE KEY FILE ... This private key will be
-    # ignored"), same gotcha services/deploy already hit for its own
-    # SSH_PRIVATE_KEY. Copy to a 0600 file rather than adding in place.
-    - install -m 600 "$GIT_SSH_PRIVATE_KEY" ~/.ssh/build_key
-    - ssh-add ~/.ssh/build_key
-    # github.com is the only host reached here, and unlike the LAN
-    # targets services/deploy connects to, it publishes stable host
-    # keys worth pinning. ssh-keyscan is not verification on its own
-    # (it trusts the first answer), but it does stop the fetch from
-    # accepting a changed key later, which blanket StrictHostKeyChecking
-    # no never would.
-    - ssh-keyscan -t rsa,ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
-    - ssh-keyscan -p 2224 -t rsa,ed25519 ssh.gitlab.example.com >> ~/.ssh/known_hosts 2>/dev/null
+    - !reference [.ssh_setup]
     # GitLab Runner's own local object-cache reuse for repeated clones
     # on the same runner surfaces as a file:// transport attempt during
     # recursive submodule fetches - git 2.38+ blocks that by default

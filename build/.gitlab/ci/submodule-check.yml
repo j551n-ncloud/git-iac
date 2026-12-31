@@ -29,11 +29,6 @@ submodule-check:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TASK == "submodule-check"'
   before_script:
-    - eval "$(ssh-agent -s)" >/dev/null
-    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
-    - install -m 600 "$GIT_SSH_PRIVATE_KEY" ~/.ssh/build_key
-    - ssh-add ~/.ssh/build_key
-    - ssh-keyscan -t rsa,ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
-    - ssh-keyscan -p 2224 -t rsa,ed25519 ssh.gitlab.example.com >> ~/.ssh/known_hosts 2>/dev/null
+    - !reference [.ssh_setup]
   script:
     - python3 scripts/bump_submodules.py

@@ -13,6 +13,38 @@ import yaml
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+class Reference(list):
+    """GitLab's `!reference [job, key]` tag, which safe_load rejects."""
+
+
+class Loader(yaml.SafeLoader):
+    pass
+
+
+Loader.add_constructor(
+    "!reference", lambda loader, node: Reference(loader.construct_sequence(node)))
+
+
+def dereference(node, doc):
+    """Resolves references the way GitLab does, after the includes are
+    merged. A referenced list is spliced into the list that names it."""
+    if isinstance(node, Reference):
+        target = doc
+        for key in node:
+            target = target[key]
+        return dereference(target, doc)
+    if isinstance(node, dict):
+        return {k: dereference(v, doc) for k, v in node.items()}
+    if isinstance(node, list):
+        out = []
+        for item in node:
+            value = dereference(item, doc)
+            out.extend(value if isinstance(item, Reference) and isinstance(value, list)
+                       else [value])
+        return out
+    return node
+
+
 class PipelineTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -22,14 +54,15 @@ class PipelineTest(unittest.TestCase):
         # being covered by every assertion here, which is worse than
         # having no assertion at all.
         with open(os.path.join(REPO, ".gitlab-ci.yml")) as f:
-            cls.doc = yaml.safe_load(f)
+            cls.doc = yaml.load(f, Loader)
         for inc in cls.doc.pop("include", []) or []:
             path = inc["local"] if isinstance(inc, dict) else inc
             with open(os.path.join(REPO, path.lstrip("/"))) as f:
-                included = yaml.safe_load(f) or {}
+                included = yaml.load(f, Loader) or {}
             overlap = set(included) & set(cls.doc)
             assert not overlap, f"{path} redefines {overlap}"
             cls.doc.update(included)
+        cls.doc = dereference(cls.doc, cls.doc)
         cls.jobs = {k: v for k, v in cls.doc.items()
                     if isinstance(v, dict) and not k.startswith(".")
                     and k not in ("workflow", "default", "variables", "stages")}
