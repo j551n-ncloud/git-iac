@@ -1,0 +1,41 @@
+---
+# A misspelled stack_filter selects nothing on every host, and the run would
+# end green having done nothing. So every name in it has to be a stack of at
+# least one host in scope. Imported first by deploy.yml, before anything is
+# snapshotted or touched. It reaches no host.
+#
+# It only sees what arrives: `-e stack_filter=a, b` is split at the space by
+# Ansible, and only "a," gets here. The deploy job refuses whitespace itself.
+#
+# A stack in forbidden_stacks is still a known name: the roles refuse it with
+# a message of their own.
+- name: Check the stack filter
+  hosts: all
+  gather_facts: false
+  connection: local
+  tasks:
+    - name: Every name in stack_filter must be a stack of a host in scope
+      ansible.builtin.assert:
+        quiet: true
+        that:
+          - unknown_names | length == 0
+        fail_msg: >-
+          stack_filter has names which are no stack of any host in scope:
+          '{{ unknown_names | join("', '") }}'. Hosts in scope:
+          {{ ansible_play_hosts_all | join(', ') }}. This is probably a typo
+          (or DEPLOY_LIMIT / --limit leaves out the host which has it).
+      run_once: true
+      vars:
+        scope_vars: "{{ ansible_play_hosts_all | map('extract', hostvars) | list }}"
+        # `stacks: null` and an entry without a name are preflight's business,
+        # they must not turn this into a template error.
+        known_names: >-
+          {{ ((scope_vars | map(attribute='stacks', default=[])
+               | map('default', [], true) | sum(start=[]))
+              + (scope_vars | map(attribute='git_stacks', default=[])
+                 | map('default', [], true) | sum(start=[])))
+             | selectattr('name', 'defined') | map(attribute='name') | list }}
+        # Not stripped: the roles compare the names exactly as written.
+        unknown_names: >-
+          {{ (stack_filter | default('')).split(',') | select
+             | reject('in', known_names) | list }}

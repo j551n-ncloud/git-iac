@@ -223,6 +223,7 @@ lint:
   stage: validate
   script:
     - ansible-playbook -i inventory/ playbooks/deploy.yml --syntax-check
+    - ansible-playbook -i inventory/ playbooks/check_stack_filter.yml --syntax-check
     - ansible-playbook -i inventory/ playbooks/bootstrap.yml --syntax-check
     - ansible-playbook -i inventory/ playbooks/preflight.yml --syntax-check
     - ansible-playbook -i inventory/ playbooks/fleet_report.yml --syntax-check
@@ -328,7 +329,9 @@ preflight:
 
 # Works out what changed since the last successful auto-deploy, so
 # auto-deploy can touch only the affected stacks instead of recreating
-# the whole fleet.
+# the whole fleet. What counts as a changed stack (compose/, host_vars,
+# and why roles/, playbooks/ and group_vars/ count for none) is in
+# scripts/detect_changes.py.
 #
 # Emits a dotenv artifact with AUTO_STACKS and AUTO_HOSTS, which GitLab
 # injects as variables into the auto-deploy job below. Both are empty
@@ -370,94 +373,21 @@ detect-changes:
         range="${CI_COMMIT_SHA}~1..${CI_COMMIT_SHA}"
       fi
       echo "diff range: $range"
-      git diff --name-only "$range" > changed.txt
+      # --no-renames: a file moved out of compose/a/ changes a as well.
+      git diff --name-only --no-renames "$range" > changed.txt
       sed 's/^/  /' changed.txt
-      # Handed over in a file so the later blocks don't depend on
+      # Handed over in a file so the next block doesn't depend on
       # this one's shell variables.
       printf '%s' "${range%%..*}" > diff_base.txt
+    # The stack -> host mapping comes from the inventory itself rather
+    # than a second hand-maintained list. The script's stdout is the
+    # dotenv file, its notes go to stderr and so into this log.
     - |
       set -eu
-      # A change under roles/, playbooks/ or group_vars/ can alter how
-      # EVERY stack deploys. Auto-deploying the whole fleet off a role
-      # tweak is exactly the blast radius this job exists to avoid, so
-      # it deploys nothing and defers to the manual job.
-      if grep -qE '^(roles/|playbooks/|inventory/group_vars/)' changed.txt; then
-        echo "shared deploy logic changed - not auto-deploying."
-        echo "review it and run the manual 'deploy' job when you are ready."
-        : > stacks.txt
-        : > git_stacks.txt
-      else
-        sed -n 's#^compose/\([^/]*\)/.*#\1#p' changed.txt | sort -u > stacks.txt
-        # A git stack (roles/git_stack) is pinned by a `version:` in
-        # host_vars, not by a compose file, so the sed above can never
-        # see one - merging a pin bump used to deploy nothing at all.
-        # The script compares the pinned commit before and after rather
-        # than grepping the diff, so a comment edit in the same file
-        # doesn't redeploy anything.
-        python3 scripts/changed_git_stacks.py "$(cat diff_base.txt)" > git_stacks.txt
-      fi
-      echo "changed stacks: $(tr '\n' ' ' < stacks.txt)"
-      echo "changed git stacks: $(cut -f2 git_stacks.txt | tr '\n' ' ')"
-    - |
-      set -eu
-      # Map stack -> host from the inventory itself rather than a second
-      # hand-maintained list. Drops anything in FORBIDDEN_STACKS here as
-      # well as in the role, so a forbidden stack never even reaches the
-      # deploy job's --limit.
       ansible-inventory -i inventory/ --list \
         --vault-password-file .vault_pass.txt > inventory.json
-      python3 - <<'EOF' > deploy.env
-      import json, os, sys
-
-      inv = json.load(open("inventory.json"))
-      hostvars = inv.get("_meta", {}).get("hostvars", {})
-      changed = {s.strip() for s in open("stacks.txt") if s.strip()}
-      forbidden = {s for s in os.environ.get("FORBIDDEN_STACKS", "").split(",") if s}
-      # Staging is deployed by hand (--limit <staging host>), never by a
-      # merge: a stopped or deleted staging LXC would fail the prod run.
-      staging = set(inv.get("staging", {}).get("hosts", []))
-
-      # Both kinds by name: a git stack has a compose overlay in this
-      # repo too (compose/<name>/), so a change there is a change to that
-      # stack exactly as it is for a docker_stack.
-      stacks, hosts = set(), set()
-      for host, v in hostvars.items():
-          if host in staging:
-              continue
-          for key in ("stacks", "git_stacks"):
-              for stack in v.get(key) or []:
-                  name = stack.get("name")
-                  if name in changed and name not in forbidden:
-                      stacks.add(name)
-                      hosts.add(host)
-
-      # A moved pin arrives already paired with its host, since it lives
-      # in that host's own host_vars file.
-      if os.path.exists("git_stacks.txt"):
-          for line in open("git_stacks.txt"):
-              if "\t" not in line:
-                  continue
-              host, name = line.rstrip("\n").split("\t", 1)
-              if host in staging:
-                  continue
-              changed.add(name)
-              if name not in forbidden:
-                  stacks.add(name)
-                  hosts.add(host)
-
-      # stderr, NOT stdout: this file is a dotenv artifact and GitLab
-      # rejects the whole upload as "Invalid Format" if it contains a
-      # comment line, failing the job over a note nobody needed.
-      skipped = sorted(changed & forbidden)
-      if skipped:
-          print(f"forbidden, not auto-deployed: {', '.join(skipped)}", file=sys.stderr)
-      orphans = sorted(changed - stacks - forbidden)
-      if orphans:
-          print(f"changed but not in any host's stacks: {', '.join(orphans)}", file=sys.stderr)
-
-      print(f"AUTO_STACKS={','.join(sorted(stacks))}")
-      print(f"AUTO_HOSTS={','.join(sorted(hosts))}")
-      EOF
+      python3 scripts/detect_changes.py --base "$(cat diff_base.txt)" \
+        --changed changed.txt --inventory inventory.json > deploy.env
       cat deploy.env
   artifacts:
     reports:
@@ -504,6 +434,17 @@ deploy:
     DEPLOY_LIMIT: "managed:!staging"
     STACK_FILTER: ""
   script:
+    # `-e key=value` is split at spaces: "ghost, homepage" would arrive as
+    # "ghost," and deploy only ghost, with a green job. --limit is one
+    # argument and Ansible strips its parts, so DEPLOY_LIMIT needs no check.
+    - |
+      case "$STACK_FILTER" in
+        *[[:space:]]*)
+          echo "STACK_FILTER='$STACK_FILTER' contains whitespace." >&2
+          echo "Write the names with commas only, for example: ghost,homepage" >&2
+          exit 1
+          ;;
+      esac
     - !reference [.proxmox_creds, script]
     - |
       echo "limit=$DEPLOY_LIMIT stack_filter=${STACK_FILTER:-<all>} forbidden=$FORBIDDEN_STACKS"
@@ -530,8 +471,10 @@ deploy:
     - preflight
 
 # Automatic counterpart to the job above: runs on every push to the
-# default branch and deploys ONLY the stacks that push changed, as
-# worked out by detect-changes. A README-only commit deploys nothing.
+# default branch and deploys ONLY the stacks which changed since its
+# last successful run, as worked out by detect-changes. A README-only
+# commit deploys nothing. A change to roles/, playbooks/ or group_vars/
+# is not rolled out by itself: run the manual job for that.
 #
 # Same resource_group as the manual job, so the two serialise against
 # each other and cannot race docker compose on the same host.

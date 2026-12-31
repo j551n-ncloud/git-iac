@@ -110,7 +110,7 @@ sequenceDiagram
 
   You->>GitLab: git push main (or merge an MR)
   GitLab->>Runner: validate stage: lint, compose-lint, preflight, detect-changes
-  Runner->>Runner: detect-changes computes AUTO_STACKS from changed compose/ paths
+  Runner->>Runner: detect-changes computes AUTO_STACKS from compose/ and host_vars changes
   alt AUTO_STACKS is empty
     Runner-->>GitLab: auto-deploy exits early, nothing to do
   else AUTO_STACKS has stacks
