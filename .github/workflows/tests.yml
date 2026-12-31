@@ -41,7 +41,7 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends ansible-core restic shellcheck python3 >/dev/null
           restic version && shellcheck --version | sed -n 2p
-      - name: restic templates, unit tests, end-to-end (restic, Tang move, LUKS filesystem), shellcheck
+      - name: restic templates, unit tests, end-to-end (restic, Tang move, LUKS filesystem, snapshots), shellcheck
         working-directory: infra
         run: |
           ansible-playbook -i ci-test, -c local tests/render_restic.yml
@@ -49,6 +49,7 @@ jobs:
           bash tests/restic_e2e.sh
           bash tests/luks_tang_e2e.sh
           bash tests/luks_inside_e2e.sh
+          bash tests/snapshot_e2e.sh
           shellcheck -e SC1091 /tmp/restic-ci/rendered/restic-backup.sh scripts/*.sh bin/kickstart tests/*.sh
 
   # bin/adopt takes over this runner VM: real sshd, Docker, bootstrap and

@@ -34,7 +34,7 @@
 # Proxmox accepts [A-Za-z][A-Za-z0-9_-]* up to 40 chars, so the
 # timestamp is compact and the prefix must start with a letter.
 # Sorting these names lexically is the same as sorting them by age,
-# which is what the prune step below relies on.
+# which is what prune.yml relies on.
 - name: Compose the snapshot name and description
   ansible.builtin.set_fact:
     snapshot_name: "{{ proxmox_snapshot_prefix }}-{{ now(utc=true, fmt='%Y%m%d-%H%M%S') }}"
@@ -105,52 +105,9 @@
       {{ inventory_hostname }} (node {{ proxmox_node }}, vmid
       {{ proxmox_vmid }}): snapshot {{ snapshot_name }} created.
 
-- name: "{{ inventory_hostname }} | List existing snapshots"
-  ansible.builtin.uri:
-    url: "{{ proxmox_api_url }}/api2/json/nodes/{{ proxmox_node }}/lxc/{{ proxmox_vmid }}/snapshot"
-    method: GET
-    headers:
-      Authorization: "PVEAPIToken={{ proxmox_api_token_id }}={{ proxmox_api_token_secret }}"
-    validate_certs: "{{ proxmox_api_validate_certs }}"
-    status_code: 200
-    timeout: 30
-  delegate_to: localhost
-  register: snapshot_list
-  no_log: true
-
-# The listing always contains a pseudo-entry named "current" for the
-# running state, which the prefix match drops along with every
-# hand-made snapshot. Names sort chronologically, so the ones to prune
-# are simply everything before the last `proxmox_snapshot_keep`.
-- name: "{{ inventory_hostname }} | Work out which snapshots to prune"
-  ansible.builtin.set_fact:
-    snapshots_to_prune: "{{ prefixed[:-(proxmox_snapshot_keep | int)] if (prefixed | length) > (proxmox_snapshot_keep | int) else [] }}"
-  vars:
-    prefixed: >-
-      {{ snapshot_list.json.data
-         | map(attribute='name')
-         | select('match', '^' + proxmox_snapshot_prefix + '-')
-         | sort
-         | list }}
-
-- name: "{{ inventory_hostname }} | Prune snapshots beyond the last {{ proxmox_snapshot_keep }}"
-  ansible.builtin.uri:
-    url: "{{ proxmox_api_url }}/api2/json/nodes/{{ proxmox_node }}/lxc/{{ proxmox_vmid }}/snapshot/{{ item }}"
-    method: DELETE
-    headers:
-      Authorization: "PVEAPIToken={{ proxmox_api_token_id }}={{ proxmox_api_token_secret }}"
-    validate_certs: "{{ proxmox_api_validate_certs }}"
-    status_code: 200
-    timeout: 30
-  delegate_to: localhost
-  loop: "{{ snapshots_to_prune }}"
-  loop_control:
-    label: "{{ item }}"
-  no_log: true
-
-- name: "{{ inventory_hostname }} | Report pruned snapshots"
-  ansible.builtin.debug:
-    msg: >-
-      {{ inventory_hostname }}: pruned
-      {{ snapshots_to_prune | join(', ') if snapshots_to_prune else 'nothing' }}
-      (keeping the last {{ proxmox_snapshot_keep }}).
+# A caller which has yet to find out whether its change works turns this
+# off and runs prune.yml itself afterwards. Imported, not included, so the
+# tasks keep whatever the caller put on the role (patch.yml: become off).
+- name: Prune old snapshots
+  ansible.builtin.import_tasks: prune.yml
+  when: proxmox_snapshot_prune | bool
