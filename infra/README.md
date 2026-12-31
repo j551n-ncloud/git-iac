@@ -140,6 +140,7 @@ luks_devices:
 ```
 
 CAUTION: Set `luks_format: true` only for the first run on a blank disk. Formatting deletes all data.
+If the first run stops before the filesystem exists, keep `luks_format: true` for the next run.
 
 The role makes the filesystem only in an open volume that has no signature. This also needs `luks_format: true`.
 Without it, the run stops at an empty volume.
@@ -211,7 +212,6 @@ systemd-cryptsetup@<name>` when Tang is back, or `sudo cryptsetup open <device>
 Test without a host: `bash tests/luks_tang_e2e.sh` runs the role logic against stub
 `clevis` and `cryptsetup` commands. It tests the order and the refusals. It does
 not test a real Tang or a real LUKS device.
-`bash tests/luks_inside_e2e.sh` tests when the role makes the filesystem inside a volume. It uses stub `blkid` and `mkfs.ext4` commands.
 
 ## Why it is split from deploy
 
