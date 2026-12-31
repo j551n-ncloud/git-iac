@@ -74,6 +74,7 @@ fleet-report:
     - if: '$RUN_FLEET_REPORT == "true"'
   needs:
     - lint
+    - unit-tests
     - compose-lint
     - preflight
 

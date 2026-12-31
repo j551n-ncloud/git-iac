@@ -141,6 +141,7 @@ deploy:
   # staging LXC can't fail a prod run.
   needs:
     - lint
+    - unit-tests
     - compose-lint
     - preflight
 
@@ -188,6 +189,7 @@ auto-deploy:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
   needs:
     - lint
+    - unit-tests
     - compose-lint
     - preflight
     - detect-changes
