@@ -228,6 +228,13 @@ class DetectTest(unittest.TestCase):
         self.assertEqual((stacks, hosts), ([], []))
         self.assertIn("nobody", notes[0])
 
+    def test_non_ascii_name(self):
+        stacks, hosts, _ = self.run_detect(["compose/photos/\u00fc.conf"])
+        self.assertEqual((stacks, hosts), (["photos"], ["host-a"]))
+        path = "inventory/host_vars/host-a/\u00fc.yml"
+        stacks, hosts, _ = self.run_detect([path], {path: "a: 1"}, {path: "a: 2"})
+        self.assertEqual((stacks, hosts), (["blog", "dash", "photos"], ["host-a"]))
+
     def test_no_base(self):
         stacks, hosts, _ = self.run_detect(
             [HOST_A, "compose/wiki/x"], after={HOST_A: BASE}, base=False)
