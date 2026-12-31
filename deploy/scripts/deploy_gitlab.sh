@@ -23,7 +23,7 @@ set -euo pipefail
 #     the pre-deploy snapshot, same as CI - every deploy here takes
 #     one, no flag skips it). No pre-setup needed: a `.proxmox.json` at
 #     the repo root (same shape CI's own .proxmox_creds step builds -
-#     see .gitlab-ci.yml - and already gitignored) is used as-is if
+#     see .gitlab/ci/base.yml - and already gitignored) is used as-is if
 #     present; otherwise anything not already in your environment gets
 #     prompted for, secrets masked, and written only to a 0600 temp
 #     file cleaned up on exit - never to .proxmox.json itself.

@@ -28,7 +28,7 @@ flowchart TB
   end
 
   subgraph gitlab_srv["self-hosted GitLab (runs on tools)"]
-    repo["deploy repo\n.gitlab-ci.yml + ci-image/"]
+    repo["deploy repo\n.gitlab-ci.yml, .gitlab/ci/ + ci-image/"]
     runner["k3s-runner\nKubernetes executor, tag docker"]
     repo -->|triggers pipeline| runner
   end

@@ -1,0 +1,88 @@
+---
+# --- check --------------------------------------------------------------
+
+# Scans every compose file for images with a newer stable tag available
+# upstream. A plain tag-pinned image gets a merge request with the bump
+# already applied, one per stack - merging it is the whole action, and
+# (like any other compose change on main) redeploys that stack right
+# away. A digest-pinned image (auth, for instance - each
+# pinned that way on purpose, with a comment explaining why a routine
+# bump doesn't apply) only ever gets an issue, never a one-click MR.
+# An MR whose bumps are all patch or minor (same major version) is set
+# to merge when its pipeline succeeds, so it reaches production via
+# auto-deploy with no manual merge. Any major bump holds the MR for a
+# human. Known gap: MR pipelines run only lint and compose-lint, not
+# preflight, so a bump that breaks at runtime deploys unreviewed and
+# the Proxmox snapshot auto-deploy takes first is the rollback.
+# Runs only from the "check-image-updates" pipeline schedule (Settings >
+# CI/CD > Schedules, SCHEDULE_TASK=check-image-updates, cron e.g.
+# "0 6 * * *") - never from a push or MR. Every other job carries a
+# `$CI_PIPELINE_SOURCE == "schedule"` guard so this schedule can't
+# accidentally also run lint/preflight/deploy.
+#
+# Talks to this project's own API with GITLAB_API_TOKEN (see the
+# required-variables list at the top of .gitlab-ci.yml). CI_JOB_TOKEN was
+# tried first as the simpler option, but this instance returns 401 for
+# it against the Issues API, so a real project access token is needed.
+#
+# Never runs ansible-playbook or touches a host directly - anything it
+# does lands as a commit on an image-update/<stack> branch or an issue,
+# both labelled "image-update". Reaching production still goes through
+# merging that MR (auto-merge for patch/minor, a human otherwise), then
+# auto-deploy, and gitlab stays in FORBIDDEN_STACKS either way.
+check-image-updates:
+  stage: check
+  # requests is already in the ci-image (see .ansible_base) - this job
+  # doesn't need ansible itself, but reuses the same image rather than
+  # installing requests fresh in a plain python:3.12-slim.
+  image: ghcr.io/example-org/deploy-ci-image:latest
+  tags:
+    - docker
+  script:
+    - python3 scripts/check_image_updates.py
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TASK == "check-image-updates"'
+
+# Read-only. Lists every Proxmox snapshot per managed host (not just the
+# ones roles/proxmox_snapshot manages) and every host's docker disk
+# usage, including which images no running container references anymore
+# - what `docker image prune -a` would additionally reclaim that the
+# routine dangling-only prune (roles/docker_stack) leaves alone. Never
+# deletes anything - see playbooks/fleet_report.yml.
+#
+# Used rarely - only when disk space or old-snapshot buildup is
+# actually a question - so unlike `deploy` it deliberately does NOT
+# show up as a manual button on every ordinary push. It only exists in
+# a pipeline at all when triggered with RUN_FLEET_REPORT=true set (Run
+# pipeline > Variables, or the API's `variables` on pipeline creation).
+# DEPLOY_LIMIT narrows it the same way deploy's does; defaults to every
+# managed host.
+fleet-report:
+  extends: .ansible_deploy
+  stage: check
+  variables:
+    DEPLOY_LIMIT: "managed:!staging"
+  script:
+    - !reference [.proxmox_creds, script]
+    - |
+      ansible-playbook -i inventory/ \
+        --limit "$DEPLOY_LIMIT" \
+        playbooks/fleet_report.yml \
+        -e @.proxmox.json \
+        --vault-password-file .vault_pass.txt
+  rules:
+    - if: '$RUN_FLEET_REPORT == "true"'
+  needs:
+    - lint
+    - compose-lint
+    - preflight
+
+# adhoc (arbitrary shell command on any host via SSH, no laptop access
+# needed) existed here briefly on 2026-09-10/11 and was deliberately
+# removed: it ran ANY command as the deploy user - root-equivalent on
+# every host with a become: true stack - triggered by nothing more than
+# a pipeline variable, with no reviewable diff first the way a compose
+# change has. That's a materially bigger, less-audited blast radius than
+# the rest of this pipeline intentionally has. If something like it
+# comes back, scope it to a fixed menu of safe read-only operations
+# rather than a free-form shell string.

@@ -436,7 +436,7 @@ In `deploy/ansible.cfg`:
 inventory = ../infra/inventory, inventory/
 ```
 
-and in deploy's `.gitlab-ci.yml`, clone infra before running Ansible with
+and in deploy's `.gitlab/ci/base.yml`, clone infra before running Ansible with
 the job token (infra must allow the deploy project under **Settings >
 CI/CD > Job token permissions**):
 

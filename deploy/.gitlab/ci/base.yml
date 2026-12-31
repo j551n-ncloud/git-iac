@@ -1,0 +1,128 @@
+---
+# Ansible only - no SSH, no vault. Safe on any pipeline, including MRs
+# from unprotected branches where the protected variables are absent.
+#
+# Image is ghcr.io/example-org/deploy-ci-image (source: the ci-image/
+# git submodule), which bakes in ansible-core, its collections, git and
+# openssh-client - everything this used to install fresh via
+# apt-get/pip every job. That install path is what kept hanging on this
+# runner: apt-get stuck on `git` and, separately, on `openssh-client`,
+# at different times, for no change in this repo. Pulling one pre-built
+# image instead of installing from scratch sidesteps that class of
+# failure entirely. Bump a pin by editing ci-image/Dockerfile, pushing
+# it (which publishes a new :latest via its own GitHub Actions), then
+# `git submodule update --remote` here.
+.ansible_base:
+  image: ghcr.io/example-org/deploy-ci-image:latest
+  tags:
+    - docker
+  before_script:
+    # See ANSIBLE_CONFIG in .gitlab-ci.yml: drop group/other write so Ansible will
+    # trust the repo's ansible.cfg even by normal discovery.
+    - chmod go-w "$CI_PROJECT_DIR" || true
+    # Fail loudly if the config we depend on isn't actually in effect.
+    - |
+      ansible-config dump --only-changed | grep -q "DEFAULT_ROLES_PATH" || {
+        echo "ansible.cfg is not in effect - roles_path/inventory settings would be silently ignored." >&2
+        ansible-config dump --only-changed >&2
+        exit 1
+      }
+    # Prove the pinned versions are what's actually in use.
+    - ansible --version | head -1
+    - ansible-galaxy collection list 2>/dev/null | grep -E "community.docker|ansible.posix" || true
+
+# Adds the vault password. Needed by anything that reads group_vars.
+.ansible_vault:
+  extends: .ansible_base
+  before_script:
+    - !reference [.ansible_base, before_script]
+    - |
+      if [ -z "$ANSIBLE_VAULT_PASSWORD" ]; then
+        echo "ANSIBLE_VAULT_PASSWORD is empty - is this pipeline running on a protected branch?" >&2
+        exit 1
+      fi
+    - umask 077
+    - printf '%s' "$ANSIBLE_VAULT_PASSWORD" > .vault_pass.txt
+    # umask 077 would otherwise strip the execute bit off directories
+    # Ansible creates for its own temp files, which fails obscurely.
+    - umask 022
+  after_script:
+    - rm -f .vault_pass.txt ~/.ssh/deploy_key
+
+# Adds SSH. Needed only to actually reach hosts.
+.ansible_deploy:
+  extends: .ansible_vault
+  before_script:
+    - !reference [.ansible_vault, before_script]
+    # openssh-client is baked into the ci-image (see .ansible_base) -
+    # no install step needed here any more.
+    - ssh -V
+    - |
+      for v in SSH_PRIVATE_KEY; do
+        eval "val=\$$v"
+        if [ -z "$val" ]; then
+          echo "$v is empty - is this pipeline running on a protected branch?" >&2
+          exit 1
+        fi
+      done
+    - eval "$(ssh-agent -s)" >/dev/null
+    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+    # Works whether the variable is File type (a path) or Variable type
+    # (raw content). `echo` supplies the trailing newline ssh-add needs.
+    #
+    # File-type variables are written by the runner with mode 0666, and
+    # ssh-add refuses a world-accessible private key outright
+    # ("UNPROTECTED PRIVATE KEY FILE ... This private key will be
+    # ignored"), so copy it to a 0600 file rather than adding it in
+    # place. `install -m` sets the mode as it creates the copy, so the
+    # key is never briefly readable at the new path.
+    - |
+      if [ -f "$SSH_PRIVATE_KEY" ]; then
+        install -m 600 "$SSH_PRIVATE_KEY" ~/.ssh/deploy_key
+        ssh-add ~/.ssh/deploy_key
+      else
+        echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+      fi
+    - ssh-add -l
+  # after_script REPLACES rather than extends the inherited one, so the
+  # vault cleanup has to be referenced back in explicitly.
+  after_script:
+    - !reference [.ansible_vault, after_script]
+    - rm -f .proxmox.json
+
+# Proxmox credentials for the pre-deploy snapshot, pulled into a deploy
+# job's script with `!reference [.proxmox_creds, script]`.
+#
+# Deliberately NOT in .ansible_deploy's before_script: auto-deploy runs
+# on every push to main and usually has nothing to do, and a job that
+# deploys nothing should not require credentials to start. Referencing
+# this after the "nothing changed" early exit means a no-op run stays
+# green on an instance where PROXMOX_* has not been configured, while
+# any run that will actually touch a container still refuses to start
+# without them.
+#
+# The credentials go into a 0600 file rather than onto the
+# ansible-playbook command line, where they would sit in the process
+# list for anything sharing this container. Built with json.dumps so a
+# secret containing a quote or backslash cannot break out of the file.
+.proxmox_creds:
+  script:
+    - |
+      for v in PROXMOX_API_URL PROXMOX_TOKEN_ID PROXMOX_TOKEN_SECRET; do
+        eval "val=\$$v"
+        if [ -z "$val" ]; then
+          echo "$v is empty - the pre-deploy snapshot cannot run without it." >&2
+          echo "See 'Set GitLab CI/CD variables' in README.md." >&2
+          exit 1
+        fi
+      done
+      umask 077
+      python3 - > .proxmox.json <<'PYEOF'
+      import json, os
+      print(json.dumps({
+          "proxmox_api_url": os.environ["PROXMOX_API_URL"],
+          "proxmox_api_token_id": os.environ["PROXMOX_TOKEN_ID"],
+          "proxmox_api_token_secret": os.environ["PROXMOX_TOKEN_SECRET"],
+      }))
+      PYEOF
+      umask 022
