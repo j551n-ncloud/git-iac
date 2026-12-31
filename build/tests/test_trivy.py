@@ -100,11 +100,6 @@ class MappingTest(unittest.TestCase):
         self.assertEqual(rows[0]["id"], "CVE-2025-0001")
         self.assertEqual(rows[1]["fixed"], "")
 
-    def test_worst_of_several_refs(self):
-        a = self.t.summarize(fixture())
-        b = self.t.summarize(fixture("trivy_clean.json"))
-        self.assertIs(self.t.merge_worst([b, a]), a)
-
     def test_fail_on(self):
         scan = self.t.summarize(fixture())
         self.assertTrue(self.t.fails(scan, ["CRITICAL"]))
@@ -285,6 +280,85 @@ class TrivyBackendTest(TrivyCase):
         os.environ["TRIVY_FIXTURE"] = os.environ["TRIVY_FIXTURE_CLEAN"]
         self.assertEqual(self.run_main(), 0)
         self.assertEqual(self.gl.issues[0]["state"], "closed")
+
+    REPO_PATH = "registry.gitlab.example.com/grp/build"
+    SITE = "compose/docs/docker-compose.yml"
+
+    def open_issue(self):
+        self.gl.issues = [{"iid": 1, "title": "CVEs in docs-site", "state": "opened",
+                           "description": "LAST KNOWN"}]
+
+    def clean(self):
+        os.environ["TRIVY_FIXTURE"] = os.environ["TRIVY_FIXTURE_CLEAN"]
+
+    def test_an_unreadable_pin_beside_a_clean_one_keeps_the_issue_open(self):
+        self.open_issue()
+        self.clean()
+        for line in ("image: ${REG}/grp/build/docs-site:old",
+                     f"image: {self.REPO_PATH}/docs-site:${{TAG}}"):
+            with self.subTest(line):
+                self.gl.compose = {
+                    self.SITE: f"    image: {self.REPO_PATH}/docs-site:new\n",
+                    "compose/b/docker-compose.yml": f"    {line}\n"}
+                self.assertEqual(self.run_main(), 0)
+                issue = self.gl.issues[0]
+                self.assertEqual(issue["state"], "opened")
+                self.assertTrue(issue["description"].startswith("LAST KNOWN"))
+                self.assertEqual(issue["description"].count("could not be read"), 1)
+                self.assertIn("`compose/b/docker-compose.yml` line 1", issue["description"])
+
+    def test_an_image_with_only_an_unreadable_pin_gets_a_note(self):
+        self.open_issue()
+        self.gl.compose = {self.SITE: f"    image: {self.REPO_PATH}/docs-site:${{TAG}}\n"}
+        self.assertEqual(self.run_main(), 0)
+        self.assertEqual(self.calls(), [])
+        self.assertIn("line 1", self.gl.issues[0]["description"])
+
+    def test_a_failed_scan_beside_a_clean_pin_keeps_the_issue_open(self):
+        self.open_issue()
+        self.clean()
+        self.gl.compose = {self.SITE: f"    image: {self.REPO_PATH}/docs-site:new\n"
+                                      f"    image: {self.REPO_PATH}/docs-site:will-fail\n"}
+        self.assertEqual(self.run_main(), 1)
+        self.assertEqual(self.gl.issues[0]["state"], "opened")
+        self.assertEqual(self.gl.issues[0]["description"], "LAST KNOWN")
+
+    def test_a_critical_pin_counts_although_another_has_more_fixable(self):
+        def fake(ref, *a):
+            sev, fix = ("CRITICAL", "") if ref.endswith(":a") else ("HIGH", "2.0")
+            return {"Results": [{"Vulnerabilities": [{"Severity": sev, "FixedVersion": fix}]}]}
+        real = self.m.trivy_findings.run_trivy
+        self.addCleanup(setattr, self.m.trivy_findings, "run_trivy", real)
+        self.m.trivy_findings.run_trivy = fake
+        os.environ["CVE_ISSUE_ON"] = "critical"
+        self.gl.compose = {self.SITE: f"    image: {self.REPO_PATH}/docs-site:a\n"
+                                      f"    image: {self.REPO_PATH}/docs-site:b\n"}
+        self.assertEqual(self.run_main(), 0)
+        body = self.gl.issues[0]["description"]
+        self.assertIn(f"`{self.REPO_PATH}/docs-site:a` (pinned in `{self.SITE}`)", body)
+        self.assertIn(f"`{self.REPO_PATH}/docs-site:b` (pinned in `{self.SITE}`)", body)
+
+    def test_an_unreadable_deploy_repo_fails_the_job_and_leaves_issues_alone(self):
+        self.open_issue()
+        self.gl.compose = {}
+        self.assertEqual(self.run_main(), 1)
+        del os.environ["DEPLOY_READ_TOKEN"]
+        self.assertEqual(self.run_main(), 1)
+        self.assertEqual(self.gl.issues[0]["description"], "LAST KNOWN")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_pin_past_the_first_tree_page_is_scanned(self):
+        class Paged(type(self.gl)):
+            def get(gl, url, headers=None, timeout=None, params=None):
+                if not url.endswith("/repository/tree"):
+                    return super().get(url, headers=headers, timeout=timeout, params=params)
+                entries = [{"path": p, "type": "blob"} for p in gl.compose]
+                entries = [{"path": f"compose/x/f{i}", "type": "blob"} for i in range(100)] + entries
+                page = params.get("page", 1)
+                return FakeResp(entries[(page - 1) * 100:page * 100])
+        self.m.SESSION = self.gl = Paged(self.gl.compose)
+        self.assertEqual(self.run_main(), 0)
+        self.assertEqual(len(self.calls()), 2)
 
     def test_names_restrict_the_scan(self):
         os.environ["CVE_IMAGE_NAMES"] = "clean-one"

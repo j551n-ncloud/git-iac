@@ -3,6 +3,7 @@
 assertions about properties that are easy to drop in an edit and whose
 loss is invisible until something ships wrong.
 """
+import ast
 import os
 import re
 import unittest
@@ -130,7 +131,12 @@ class PipelineTest(unittest.TestCase):
         the registry nor services/deploy. submodule-check opens a merge request
         now, which is only safe while the project it opens it against is
         this one - an MR on services/deploy is a redeploy waiting for one
-        click, and a timer must not queue those up."""
+        click, and a timer must not queue those up.
+
+        The CVE jobs do read services/deploy, to judge the image that runs.
+        They do so through deploy_repo.py, which gets the read token itself
+        and only GETs. So no script of these jobs may name a deploy token at
+        all, import a script which writes there, or load code by name."""
         for name in ("cve-scan", "cve-scan-harbor", "submodule-check"):
             body = "\n".join(self.shell(name, k)
                               for k in ("before_script", "script", "after_script"))
@@ -140,8 +146,52 @@ class PipelineTest(unittest.TestCase):
                     continue      # the test above is the one that reports this
                 with open(full) as f:
                     source = f.read()
-                for forbidden in ("DEPLOY_API_TOKEN", "DEPLOY_PROJECT_PATH", "docker "):
+                for forbidden in ("DEPLOY_API_TOKEN", "DEPLOY_PROJECT_PATH", "DEPLOY_READ_TOKEN",
+                                  "docker ", "__import__", "exec(", "eval("):
                     self.assertNotIn(forbidden, source, f"{name} runs {ref}: {forbidden}")
+                if ref.endswith(".py"):
+                    # submodule-check runs git, so only the CVE jobs, whose
+                    # environment is what matters here, are kept off those.
+                    banned = {"open_deploy_mr"}
+                    if name.startswith("cve-scan"):
+                        banned |= {"importlib", "subprocess"}
+                    self.assertFalse(banned & self.imports(source), f"{ref} imports {banned}")
+
+    @staticmethod
+    def imports(source):
+        found = set()
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Import):
+                found.update(a.name.split(".")[0] for a in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                found.add((node.module or "").split(".")[0])
+        return found
+
+    def test_the_deploy_reader_can_only_read(self):
+        """The one thing deploy_repo.py may do with a session is `get`, and
+        it may hand it on only to its own functions."""
+        with open(os.path.join(REPO, "scripts", "deploy_repo.py")) as f:
+            source = f.read()
+        self.assertLessEqual(self.imports(source), {"__future__", "os", "re", "requests"})
+        tree = ast.parse(source)
+        own = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+        allowed = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name):
+                    self.assertNotIn(node.func.id, ("getattr", "vars", "eval", "exec", "__import__"))
+                    if node.func.id in own:
+                        allowed.update(map(id, node.args))
+                elif (isinstance(node.func, ast.Attribute) and node.func.attr == "get"
+                      and isinstance(node.func.value, ast.Name)):
+                    allowed.add(id(node.func.value))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id == "session":
+                self.assertIn(id(node), allowed, f"line {node.lineno}: session used for more than get")
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
+                    and node.value.id == "requests":
+                self.assertIn(node.attr, ("utils", "RequestException"),
+                              f"line {node.lineno}: requests.{node.attr}")
 
     def test_the_scheduled_bump_never_merges_its_own_mr(self):
         """main is Maintainer+ to push but Developer+ to merge, and the
@@ -274,9 +324,10 @@ class PipelineTest(unittest.TestCase):
             self.assertTrue(job["variables"]["TRIVY_CACHE_DIR"].endswith("/.trivycache"), name)
 
     def test_the_trivy_cve_job_reads_deploy_with_a_read_only_token(self):
-        with open(os.path.join(REPO, "scripts", "check_image_cves.py")) as f:
+        with open(os.path.join(REPO, "scripts", "deploy_repo.py")) as f:
             source = f.read()
         self.assertIn("DEPLOY_READ_TOKEN", source)
+        self.assertNotIn("DEPLOY_API_TOKEN", source)
 
     def test_trivy_check_runs_between_build_and_the_merge_request(self):
         stages = self.doc["stages"]

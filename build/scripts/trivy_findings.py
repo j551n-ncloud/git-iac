@@ -63,12 +63,6 @@ def summarize(report: dict) -> dict:
             "severity": severity, "findings": findings}
 
 
-def merge_worst(summaries: list[dict]) -> dict:
-    """One image pinned at several refs (two stacks, two tags): report
-    the one with the most fixable, then most total, findings."""
-    return max(summaries, key=lambda s: (s["fixable"], s["total"]))
-
-
 def trivy_command(ref: str, out: str, severity: str, trivy: str = "trivy") -> list[str]:
     return [trivy, "image", "--quiet", "--no-progress", "--image-src", "remote",
             "--scanners", "vuln", "--severity", severity, "--format", "json",

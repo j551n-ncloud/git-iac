@@ -67,8 +67,8 @@
 #
 #   DEPLOY_READ_TOKEN       Variable type, masked. Read-only project access
 #                           token on services/deploy (Reporter, read_api),
-#                           used by the scheduled cve-scan to list which
-#                           images are pinned. Not DEPLOY_API_TOKEN on
+#                           used by the scheduled cve-scan (both backends)
+#                           to read which images are pinned. Not DEPLOY_API_TOKEN on
 #                           purpose: a timer must not hold a token that can
 #                           open merge requests there.
 #

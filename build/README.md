@@ -169,23 +169,55 @@ Each run updates the issue, and the issue closes when the image is clean.
 
 | `CVE_BACKEND` | Job | Where the results come from |
 |---|---|---|
-| `trivy` (default) | `cve-scan` | The job lists which images the deploy repo has pinned right now (compose `image:` lines under this build's registry path) and runs `trivy image` on each one, straight from the registry by digest or tag. Works with any registry. |
-| `harbor` | `cve-scan-harbor` | Harbor's own scan results over its API (`scan_overview` of the newest image), no scanner runs. Needs Harbor with scanning on. Unchanged from before. |
+| `trivy` (default) | `cve-scan` | The job runs `trivy image` on each pinned image, straight from the registry by digest or tag. Works with any registry. |
+| `harbor` | `cve-scan-harbor` | Harbor's own scan results over its API (`scan_overview` of each pinned image), no scanner runs. Needs Harbor with scanning on. |
+
+Both backends judge the image that the deploy repo pins, not the newest one in the registry.
+"Pinned" means an `image:` line in a compose file on `main` of the deploy repo, under this build's registry path.
+A rebuild pushes a clean image before you merge its bump. The old image runs until then.
+So the issue closes only when every pinned image is clean.
+If two compose files pin different tags, the job judges each one.
+The Harbor backend also reports when a newer image is clean.
+
+| Case | Judged | Closes the issue if clean |
+|---|---|---|
+| Pinned in the deploy repo | the pinned tag or digest | yes |
+| Not pinned there | Harbor: the newest image. Trivy: nothing | Harbor: yes. Trivy: no |
+| A pinned image cannot be scanned (Trivy error, tag gone from Harbor, Harbor error) | the other pins (Harbor without one: the newest image) | no |
+| `image:` line for it in a form that the scan cannot read | the other pins (Harbor without one: the newest image) | no |
+| No `DEPLOY_READ_TOKEN`, or the deploy repo is not readable | Harbor: the newest image. Trivy: nothing, the job fails | no |
+
+The job log and the issue say what the job could not check.
+If the judged images are clean then, the issue keeps its earlier figures and gets a note.
+After a failed Trivy scan the job fails.
+
+A pin is not always what runs:
+
+- A deploy can fail or wait, and a person can deploy a stack by hand.
+- A rebuild with `FORCE_REBUILD=true` puts new bytes under the same tag.
+  Until the image changes on the host, the scan judges the new bytes while the old ones run.
+
+The scan reads only the value on the `image:` line.
+It does not find an image whose namespace and name are both in a variable.
 
 Trivy backend details:
 
-- It scans the **deployed** images. The build-time check below covers images that are built but not merged.
+- The build-time check below covers images that are built but not merged.
 - Trivy gets the registry login as `TRIVY_USERNAME` and `TRIVY_PASSWORD`, not on the command line.
 - The default severities are `HIGH,CRITICAL`. `TRIVY_SEVERITY` changes them. So the totals in an issue do not include all severities.
 - A registry with plain HTTP or a self-signed certificate needs `TRIVY_INSECURE=true`.
 - The vulnerability database is in the CI cache (`TRIVY_CACHE_DIR`, `.trivycache/`), because ghcr.io limits the downloads.
   A Kubernetes runner needs a distributed cache to keep it. `TRIVY_DB_REPOSITORY` sets a mirror.
-- It needs `DEPLOY_READ_TOKEN`: a read-only project access token on deploy (Reporter, `read_api`).
-  Do not use `DEPLOY_API_TOKEN`. Scheduled jobs must not have a token that can open merge requests, and a test checks this.
 - It scans all images under the registry path of the build. A Harbor project can also contain other images.
   In this case, set `CVE_IMAGE_NAMES`, or use the Harbor backend, which uses the submodules of this repo.
-- If a scan cannot run (expired password, registry down), the job fails and does not change the issues.
+- If a scan cannot run (expired password, registry down), the job fails and does not close the issue.
   An image that was not scanned is unknown, not clean.
+
+Both backends read the deploy repo:
+
+- Set `DEPLOY_READ_TOKEN`: a read-only project access token on deploy (Reporter, `read_api`).
+- Do not use `DEPLOY_API_TOKEN`. Scheduled jobs must not use a token that can open merge requests, and a test checks this.
+- `scripts/deploy_repo.py` is the only code of the scan that reads this token. It only reads.
 
 To set up the scan:
 
