@@ -6,7 +6,7 @@
 |---|---|
 | `infra/inventory/` | hosts, one line each, in numbered files; group classes in `group_vars/` |
 | `infra/bin/kickstart` | create, bootstrap and base a host from its inventory line |
-| `infra/playbooks/` | doctor, provision, bootstrap, base, runner, registry, k3s, tang, luks, backup, nfs, pbs, proxmox, patch, dist_upgrade, reports |
+| `infra/playbooks/` | doctor, provision, bootstrap, base, runner, registry, k3s, tang, luks, backup, nfs, pbs, proxmox, patch, reports |
 | `infra/roles/` | `base`, `docker`, `tailscale`, `host_bootstrap`, `proxmox_lxc`, `proxmox_vm`, `proxmox_snapshot`, `proxmox_host`, `gitlab_runner`, `zot`, `k3s`, `tang`, `luks_clevis`, `restic_backup`, `nfs_export`, `pbs` |
 | `deploy/compose/` | one directory per stack |
 | `deploy/inventory/host_vars/` | which stacks run on which host |
@@ -26,7 +26,7 @@
 | daily | image update MRs (patch/minor auto-merge), CVE scan of the pinned images |
 | each night | restic backup of `/DATA` |
 | weekly | pending host updates in one issue |
-| by hand | `patch.yml`, `dist_upgrade.yml`, `proxmox.yml`, a node install with `netboot/`, rollback, root-only Proxmox steps |
+| by hand | `patch.yml`, `proxmox.yml`, a node install with `netboot/`, rollback, root-only Proxmox steps |
 
 ## Settings per host or group
 
@@ -34,8 +34,8 @@ All are optional. The defaults are in the roles.
 
 | Variable | Where | Default | What |
 |---|---|---|---|
-| `proxmox_snapshot_skip` | infra and deploy host_vars | `false` | no snapshot before patch, dist_upgrade and deploy, for guests that Proxmox cannot snapshot |
-| `deploy_user_sudo` | infra host_vars | `true` in `[base]` | `false`: base, patch, dist_upgrade and backup skip the host with a hint to run it as root |
+| `proxmox_snapshot_skip` | infra and deploy host_vars | `false` | no snapshot before patch and deploy, for guests that Proxmox cannot snapshot |
+| `deploy_user_sudo` | infra host_vars | `true` in `[base]` | `false`: base, patch and backup skip the host with a hint to run it as root |
 | `restic_backup_host_excludes` | infra host_vars | `[]` | extra restic excludes for this host |
 | `nfs_exports` | infra host_vars, `[nfs_servers]` | `[]` | NFS exports, one file each in `/etc/exports.d` |
 | `discard` | an entry of `luks_devices` | `false` | TRIM through LUKS (`discard` in crypttab, allowed on the open volume) |

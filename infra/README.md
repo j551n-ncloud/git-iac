@@ -47,7 +47,6 @@ flowchart TD
   k3s -.->|runs the pipelines of| deploy
   subgraph life ["later, the same host"]
     patch["patch.yml<br/>snapshot, apt full-upgrade, reboot if needed"]
-    dist["dist_upgrade.yml<br/>Debian 12 to 13"]
     rep["updates_report.yml + snapshot_report.yml<br/>read-only; weekly issue in CI"]
   end
   base -.-> life
@@ -79,7 +78,6 @@ flowchart TD
 | `playbooks/k3s.yml` | **optional**: k3s servers (`platform_k3s`), one at a time: pinned version, `config.yaml` (token from vault), restart only on change, wait for Ready |
 | `k3s/gitlab-runner.values.yaml.example` | **optional**: Helm values for the `gitlab-runner` chart, Kubernetes executor, with a commented note on registry mirrors for job and dind pods |
 | `roles/k3s` options | `k3s_registry_mirrors` (e.g. zot as a pull-through cache), `k3s_registry_configs`, and `k3s_embedded_registry: true` (nodes share pulled images peer to peer, k3s's built-in Spegel mirror), all off by default |
-| `playbooks/dist_upgrade.yml` | Debian 12 to 13, one host at a time, snapshot first; skips hosts with `apt_holds` |
 | `playbooks/patch.yml` | full apt upgrade, one host at a time, snapshot first, reboot if needed |
 | `playbooks/snapshot_report.yml` | read-only: every Proxmox snapshot per LXC, which tool made it, whether it gets pruned |
 | `playbooks/updates_report.yml` | read-only: pending updates per host, fed by `scripts/host_updates_issue.py` into one GitLab issue |
@@ -296,7 +294,7 @@ the restic templates rendered, unit tests for `restic-sqlite-dump` and `restic-b
 backup, restore, a failed hook, retention and the read check against a local restic repository, and shellcheck.
 `tests/luks_tang_e2e.sh` runs the Tang move against stub `clevis` and `cryptsetup`: bind, prove, removal and every refusal.
 
-**Also tested:** LXC creation, snapshots, `patch.yml`, `dist_upgrade.yml`, `gitlab_runner`,
+**Also tested:** LXC creation, snapshots, `patch.yml`, `gitlab_runner`,
 `k3s.yml`, the Helm values, `roles/zot`, `registry.yml`, `k3s_embedded_registry`,
 `k3s_registry_mirrors` and `k3s_registry_configs`.
 

@@ -14,7 +14,7 @@
     snapshot_prefixes:
       ci: "deploy repo pre-deploy, keeps 3"
       patch: "infra patch.yml, keeps 2"
-      dist: "infra dist_upgrade.yml, keeps 1"
+      dist: "the former infra dist_upgrade.yml, no longer pruned"
   tasks:
     - name: List snapshots
       ansible.builtin.uri:

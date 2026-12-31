@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Creates the Proxmox API token that bin/kickstart, playbooks/provision.yml,
-# patch.yml, dist_upgrade.yml and the snapshot reports use, with only the
+# patch.yml and the snapshot reports use, with only the
 # privileges they need, and prints a .proxmox.json template.
 #
 # Run as root on ONE Proxmox node (users, roles and ACLs live in the
@@ -39,7 +39,7 @@
 #                         memory, swap, rootfs, net0, DNS, features, tags,
 #                         onboot)
 #   VM.PowerMgmt          start the guest after the raw lxc.* lines are written
-#   VM.Snapshot           create and delete snapshots (patch.yml, dist_upgrade.yml)
+#   VM.Snapshot           create and delete snapshots (patch.yml)
 #   Datastore.AllocateSpace  allocate the root disk on the storage
 #   Datastore.Audit       see storages and the CT template on them
 #   SDN.Use               attach the guest to a bridge (Proxmox VE 8 and

@@ -71,7 +71,7 @@ flowchart LR
     inv["inventory<br/>one line per host"]
     ks["bin/kickstart<br/>doctor, create LXC or VM,<br/>bootstrap, base"]
     enc["tang.yml + luks.yml<br/>encrypted data disks"]
-    life["patch.yml, dist_upgrade.yml<br/>snapshot first"]
+    life["patch.yml<br/>snapshot first"]
     px["proxmox.yml + nfs.yml<br/>node repos, NFS for LXCs"]
   end
   nb["netboot/ (optional)<br/>PXE install of<br/>new Proxmox nodes"] -.->|installs| node["Proxmox node"]

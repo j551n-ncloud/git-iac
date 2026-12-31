@@ -460,14 +460,13 @@ first. Details in [`infra/README.md`](../infra/README.md#how-deploy-reads-this-i
 |---|---|
 | Security updates | daily, automatic, by `unattended-upgrades` (set up by `base.yml`). Docker and containerd are excluded because a daemon restart restarts every container. |
 | `ansible-playbook playbooks/patch.yml -e @.proxmox.json` | everything else, one host at a time: snapshot (`patch-*`, newest 2 kept), full-upgrade, reboot if needed, wait for containers and `patch_services` |
-| `ansible-playbook playbooks/dist_upgrade.yml -e @.proxmox.json --limit <host>` | Debian 12 to 13, snapshot first (`dist-*`), skips hosts with `apt_holds` |
 | `ansible-playbook playbooks/updates_report.yml` | read-only: pending updates, security count, reboot flag per host, into `host_updates.json` |
 | `ansible-playbook playbooks/snapshot_report.yml -e @.proxmox.json` | read-only: all snapshots, who made them, which get pruned |
 | `ansible-playbook playbooks/proxmox.yml --check --diff` | the Proxmox nodes themselves, as root: package repos, the optional subscription popup removal, NFS mounts for LXCs, and the k3s preparation (section 9) |
 
 A guest that Proxmox cannot snapshot (a VM with passthrough disks, an LXC
 on directory storage) needs `proxmox_snapshot_skip: true` in its host_vars.
-`patch.yml`, `dist_upgrade.yml` and the deploy then skip the snapshot.
+`patch.yml` and the deploy then skip the snapshot.
 Make a backup of such a guest before you patch it.
 
 CAUTION: `proxmox.yml` changes the apt repos on PVE 9 nodes. It turns on
@@ -566,11 +565,6 @@ top of the group first, or it would start a new cluster instead of rejoining.
 >   clients through `tailscale0`: SSH and CI to it time out while everything
 >   looks up. `group_vars/edge_vpn.yml` sets it false and `roles/tailscale`
 >   enforces it.
-> - **Read every byte before a dist-upgrade.** Run `--check --diff`, read
->   the whole package list and every config file it would replace, and do
->   hosts one at a time. A snapshot is a rollback, not a review. The
->   playbook keeps your config files (`confold`) and stops at the first
->   failure, but only you know which package you cannot lose.
 > - **Docker restarts are outages.** Daemon upgrades restart every
 >   container, so they are excluded from automatic updates and happen in
 >   `patch.yml` after a snapshot, or are held with `apt_holds`.
