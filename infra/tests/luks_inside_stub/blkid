@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Test stub for blkid -p on an open volume (tests/luks_inside_e2e.sh): prints
+# what $STUB_STATE/inside holds, or finds nothing (exit 2) if that is empty.
+set -u
+[ -s "$STUB_STATE/inside" ] || exit 2
+cat "$STUB_STATE/inside"

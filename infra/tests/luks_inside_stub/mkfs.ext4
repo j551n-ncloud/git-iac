@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Test stub for mkfs.ext4 (tests/luks_inside_e2e.sh): notes the call and
+# leaves a filesystem behind.
+set -u
+echo "mkfs $*" >> "$STUB_STATE/log"
+echo ext4 > "$STUB_STATE/inside"
