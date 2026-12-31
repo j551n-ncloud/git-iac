@@ -88,6 +88,8 @@ PRERELEASE_MARKERS = (
 # "3.16.0a3", "3.16.0b1" ("rc" is in the list above). The markers missed
 # it, and python:3.13.18-alpine went to 3.16.0a2 by itself on 2026-11-30.
 # With a separator ("-b12") it stays a version: there it can be a build.
+# A pin which is such a pre-release itself is listed as "not checked", and
+# an open bump MR of its stack is closed if nothing else there is behind.
 SHORT_PRERELEASE_RE = re.compile(r'^[ab]\d', re.IGNORECASE)
 
 # Same idea, for a single-platform variant of an otherwise multi-arch
@@ -665,17 +667,25 @@ def refusal(mr: dict | None, items: list[Outdated]) -> str | None:
 
     Only open MRs used to be looked at, so a bump MR came back the day
     after a person closed it and then merged itself, and so did a bump
-    which was merged and reverted. Now the tags of the stack's last MR
-    are not offered again if a person closed that MR, or if it was merged
-    (the pin is behind it again, so somebody took it back). A newer tag
-    for any image of the stack is a new offer.
+    which was merged and reverted. Now an offer is held if each of its
+    (image, tag) pairs was in the stack's last MR, and a person closed
+    that MR, or it was merged (a pin is behind it again, so somebody took
+    it back). A part of it counts too: often only the broken image is
+    reverted, or one is bumped by hand after a close. A newer tag for any
+    image of the stack is a new offer.
+
+    Limits: only the newest closed or merged MR of the stack counts. An
+    open MR is updated without this check. "Closed by a person" means the
+    closer is not the author, so with a person's own token as
+    GITLAB_API_TOKEN their close holds nothing: it has to be a project
+    access token.
 
     An MR this script closed itself (the stack had caught up, end of
     sync_mrs) is no refusal: there the author closed it."""
     if mr is None:
         return None
     offered = set(BUMP_LINE_RE.findall(mr.get("description") or ""))
-    if offered != {(f"{o.ref.registry}/{o.ref.repo}", o.latest_tag) for o in items}:
+    if not {(f"{o.ref.registry}/{o.ref.repo}", o.latest_tag) for o in items} <= offered:
         return None
     if mr["state"] == "merged":
         return "merged, and taken back since"

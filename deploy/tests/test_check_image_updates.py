@@ -62,9 +62,12 @@ class FakeGitLab:
             return Resp(200, text=self.branches[ref]) if ref in self.branches else Resp(404)
         if url.endswith("/merge_requests"):
             mrs = [m for m in self.mrs if params.get("state") in (None, m["state"])]
-            if "source_branch" in params:   # newest first, as the script asks for them
-                mrs = [m for m in mrs if m["source_branch"] == params["source_branch"]][::-1]
-            return Resp(200, mrs)
+            if "source_branch" in params:
+                mrs = [m for m in mrs if m["source_branch"] == params["source_branch"]]
+            # ordered and cut as asked, GitLab's defaults are created_at, desc, 20
+            mrs = sorted(mrs, key=lambda m: m[params.get("order_by", "created_at")],
+                         reverse=params.get("sort", "desc") == "desc")
+            return Resp(200, mrs[:params.get("per_page", 20)])
         if "/merge_requests/" in url:
             iid = int(url.rsplit("/", 1)[1])
             return Resp(200, next(m for m in self.mrs if m["iid"] == iid))
@@ -88,6 +91,7 @@ class FakeGitLab:
             return Resp(201, {})
         if url.endswith("/merge_requests"):
             mr = {"iid": len(self.mrs) + 1, "state": "opened", "sha": "abc",
+                  "created_at": len(self.mrs) + 1,
                   "source_branch": data["source_branch"], "title": data["title"],
                   "description": data["description"], "author": {"id": 1},
                   "head_pipeline": {"status": "running"},
@@ -377,6 +381,17 @@ class SyncTest(unittest.TestCase):
         ref = self.m.ImageRef("app", self.file, 3, "docker.io", "o/a", "1.2.3", False, "o/a:1.2.3")
         return {"app": [self.m.Outdated(ref, latest)]}
 
+    def two_outdated(self, **latest):
+        """Images o/a and o/b, only the ones named are behind."""
+        self.file.write_text("services:\n  a:\n    image: o/a:1.2.3\n  b:\n    image: o/b:2.0.0\n")
+        pins = {"a": (3, "1.2.3"), "b": (5, "2.0.0")}
+        items = []
+        for name, tag in latest.items():
+            line, pin = pins[name]
+            ref = self.m.ImageRef("app", self.file, line, "docker.io", f"o/{name}", pin, False, f"o/{name}:{pin}")
+            items.append(self.m.Outdated(ref, tag))
+        return {"app": items}
+
     def test_a_minor_bump_edits_only_its_line_and_queues_auto_merge(self):
         self.m.sync_mrs(self.outdated("1.3.0"))
         self.assertEqual(self.gl.branches["image-update/app"],
@@ -424,6 +439,43 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.gl.mrs[0]["state"], "closed")
         self.m.sync_mrs(self.outdated("2.0.0"))
         self.assertEqual([m["state"] for m in self.gl.mrs], ["closed", "opened"])
+
+    def test_a_merged_bump_stays_held_when_one_image_is_taken_back(self):
+        self.m.sync_mrs(self.two_outdated(a="1.3.0", b="2.1.0"))
+        self.gl.mrs[0]["state"] = "merged"
+        self.m.sync_mrs(self.two_outdated(a="1.3.0"))
+        self.assertEqual(len(self.gl.mrs), 1)
+
+    def test_a_closed_bump_stays_held_when_one_image_is_bumped_by_hand(self):
+        self.m.sync_mrs(self.two_outdated(a="1.3.0", b="2.1.0"))
+        self.gl.mrs[0].update(state="closed", closed_by={"id": 2})
+        self.m.sync_mrs(self.two_outdated(a="1.3.0"))
+        self.assertEqual(len(self.gl.mrs), 1)
+
+    def test_a_tag_offered_for_another_image_is_a_new_offer(self):
+        self.m.sync_mrs(self.two_outdated(a="1.3.0", b="2.1.0"))
+        self.gl.mrs[0].update(state="closed", closed_by={"id": 2})
+        self.m.sync_mrs(self.two_outdated(a="2.1.0"))
+        self.assertEqual(len(self.gl.mrs), 2)
+
+    def test_a_newer_tag_for_one_image_is_a_new_offer(self):
+        self.m.sync_mrs(self.two_outdated(a="1.3.0", b="2.1.0"))
+        self.gl.mrs[0].update(state="closed", closed_by={"id": 2})
+        self.m.sync_mrs(self.two_outdated(a="1.3.0", b="2.2.0"))
+        self.assertEqual(len(self.gl.mrs), 2)
+
+    def test_the_newest_earlier_mr_decides(self):
+        for tag in ("1.3.0", "1.3.1"):
+            self.m.sync_mrs(self.outdated(tag))
+            self.gl.mrs[-1].update(state="closed", closed_by={"id": 2})
+        self.m.sync_mrs(self.outdated("1.3.1"))
+        self.assertEqual(len(self.gl.mrs), 2)
+
+    def test_a_closed_bump_without_a_closer_is_offered_again(self):
+        self.m.sync_mrs(self.outdated("1.3.0"))
+        self.gl.mrs[0].update(state="closed", closed_by=None)
+        self.m.sync_mrs(self.outdated("1.3.0"))
+        self.assertEqual(len(self.gl.mrs), 2)
 
     def test_a_registry_failure_does_not_close_the_open_mr(self):
         """No tag list this run means unknown, not up to date."""

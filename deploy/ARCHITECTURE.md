@@ -218,12 +218,19 @@ flowchart TD
 ```
 
 The split is deliberate: a plain tag bump (`ghost:6.45.0` ->
-`6.63.0`) is routine enough to be one click to merge. A digest-pinned
+`6.63.0`) is routine enough to get an MR. A digest-pinned
 image was pinned that way on purpose - usually because the tag doesn't
 reproduce what's actually running, or because a migration risk was
 called out by hand - so it only ever gets an issue, never a one-click
-MR. Neither path ever edits a compose file without a human merging it;
-nothing here auto-deploys.
+MR. A bump MR with only patch or minor bumps merges when its pipeline
+succeeds. Auto-deploy then redeploys the stack, unless the stack is in
+`FORBIDDEN_STACKS`. An MR with a major bump waits for a person.
+
+The check holds an offer back if the last closed or merged MR of the stack
+had each of its tags. This applies if a person closed that MR, or if it was
+merged and then reverted. A newer tag for one image offers all images of the
+stack again. A close counts only if the closer is not the MR author, so
+`GITLAB_API_TOKEN` must be a project access token.
 
 ## Where things run, physically (example topology)
 
