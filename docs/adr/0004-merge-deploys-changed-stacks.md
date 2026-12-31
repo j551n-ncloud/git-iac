@@ -14,9 +14,9 @@
 
 ## Decision
 
-1. A push to `main` deploys only the stacks that the push changed.
+1. A push to `main` deploys only the stacks that the push changed. A changed stack entry in `host_vars` counts. Another changed host variable deploys all stacks of that host.
 2. lint, compose-lint and preflight must pass first.
-3. Changes to shared logic (`roles/`, `playbooks/`, `group_vars/`) do not deploy automatically. A person starts that deploy.
+3. Changes to shared logic (`roles/`, `playbooks/`, `group_vars/`) do not deploy automatically. A person starts that deploy. Stacks that changed in the same push still deploy.
 4. CI does not deploy the GitLab stack, because CI runs on it.
 5. Each target gets a Proxmox snapshot before the deploy. After a successful deploy, the newest 3 stay. A failed deploy removes none.
 6. `docker image prune -af` runs one time for each deployed host. The snapshot is the rollback, not the old images.

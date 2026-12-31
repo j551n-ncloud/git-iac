@@ -10,7 +10,7 @@ Formal records are in [docs/adr](../adr/README.md).
 | **One inventory** | `infra/inventory`: a host is one line (name, IP, node, vmid, sizes that differ). `deploy` reads it (`inventory = ../infra/inventory, inventory/`, cloned read-only in CI) | Hosts are defined once. infra decides which machines exist, deploy decides what runs on them |
 | **A service is a compose file** | `deploy/compose/<name>/docker-compose.yml`, listed in the host's `host_vars` | Upstream compose files run as they are. Debugging is `docker compose logs` on the host, not a platform layer |
 | **You choose where a stack runs** | Add it to an existing LXC, or create a new one from one inventory line | Small services share a host, critical or hardware-bound ones get their own, without one container per service by force |
-| **Merge = deploy** | Push to `main` deploys only the stacks the push changed, after lint, compose-lint and preflight | One change, one predictable effect. A README-only commit deploys nothing |
+| **Merge = deploy** | Push to `main` deploys only the stacks the push changed, after lint, compose-lint and preflight. A changed stack entry in `host_vars` counts. Another changed host variable deploys all stacks of that host. Stacks that changed in the same push as shared logic still deploy | One change, one predictable effect. A README-only commit deploys nothing |
 | **Snapshot before every deploy** | Proxmox snapshot of the target, the newest 3 kept after a successful deploy | A bad deploy is one snapshot rollback away |
 | **Rollback stays manual** | No rollback job in CI | A compromised CI should not be able to roll hosts back |
 | **Pinned images, updates as MRs** | A daily job opens one MR per stack for a newer tag. Patch and minor auto-merge, majors wait | Fixes arrive by themselves, breaking changes need a person |
@@ -51,7 +51,8 @@ These decisions come from the operation of the original setup.
 ## Delivery
 
 - **A merge deploys automatically, with guards.** lint, compose-lint and preflight must pass.
-  Shared logic (`roles/`, `playbooks/`, `group_vars/`) does not deploy automatically.
+  A changed stack entry in `host_vars` counts. Another changed host variable deploys all stacks of that host.
+  Shared logic (`roles/`, `playbooks/`, `group_vars/`) does not deploy automatically. Stacks that changed in the same push still deploy.
   CI must not deploy the GitLab stack, because CI runs on it. Each target gets a snapshot first.
 - **Preflight finds silent errors.** `group_vars/` and `host_vars/` must be in `inventory/`.
   In other places, Ansible ignores them and still exits with 0. Each host with stacks must be in `[managed]`.

@@ -71,12 +71,13 @@ flowchart TB
 
 | Change | Result |
 |---|---|
-| `compose/<name>/` | Stack `<name>` deploys on each host which has it. |
+| `compose/<name>/` | Stack `<name>` deploys on each host which has it. Staging hosts are left out. |
 | New or changed entry in `stacks` or `git_stacks` | That stack deploys on that host. |
 | Other variable in `host_vars` | All stacks of that host deploy. |
 | Changed `host_vars` file that the script cannot read | All stacks of that host deploy. |
 | Removed stack entry | Nothing deploys. Nothing stops on the host. |
 | `roles/`, `playbooks/`, `inventory/group_vars/` | Nothing deploys because of these files. |
+| The inventory hosts file, for example a variable on a host line | Nothing deploys. The pipeline gives no note. |
 
 To roll out a change in `roles/`, `playbooks/` or `group_vars/`, run the manual `deploy` job.
 Stack changes in the same push still deploy automatically, with the new files.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Work out which stacks on which hosts auto-deploy has to run, from the
-paths which changed since the last deploy (.gitlab-ci.yml, detect-changes).
+paths which changed since the last deploy (.gitlab/ci/deploy.yml, detect-changes).
 
 Stdout is a dotenv artifact and holds exactly two lines, AUTO_STACKS and
 AUTO_HOSTS. Everything else goes to stderr: GitLab rejects the whole upload

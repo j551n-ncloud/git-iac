@@ -1,5 +1,5 @@
 # CI image for this repo's GitLab pipeline. Bakes in everything
-# .gitlab-ci.yml's before_script would otherwise install fresh on every
+# the before_script in .gitlab/ci/base.yml would otherwise install fresh on every
 # job (ansible-core, the pinned collections, git, openssh-client, the
 # python deps the inline scripts use) - that install path is what kept
 # hanging on a busy self-hosted runner (apt-get stuck on both `git` and
@@ -9,7 +9,7 @@
 # Built by .github/workflows/build.yml and published to
 # ghcr.io/you/deploy-ci-image. Bump a pin here, push, and the next
 # build carries it - no separate deploy-repo change needed unless
-# .gitlab-ci.yml's own use of these tools changes.
+# the use of these tools in .gitlab/ci/base.yml changes.
 FROM python:3.12-slim
 
 # git: only the detect-changes job needs it (git diff against history)
