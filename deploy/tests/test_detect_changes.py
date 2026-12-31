@@ -3,16 +3,19 @@
 with nobody looking, and what it leaves out is never deployed later. So what
 it counts as a changed stack is tested here.
 
-The files and the inventory are faked; no git, no ansible.
+The files and the inventory are faked. One test runs git on a temporary
+repository. No ansible.
 """
 import contextlib
 import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -235,6 +238,25 @@ class DetectTest(unittest.TestCase):
         stacks, hosts, _ = self.run_detect([path], {path: "a: 1"}, {path: "a: 2"})
         self.assertEqual((stacks, hosts), (["blog", "dash", "photos"], ["host-a"]))
 
+    def test_changed_duplicate_which_is_not_the_first(self):
+        before = "stacks: [{name: blog, x: 1}, {name: blog, x: 9}]"
+        stacks, _, _ = self.host_a(before.replace("x: 9", "x: 8"), before)
+        self.assertEqual(stacks, ["blog"])
+
+    def test_the_type_of_a_value_counts(self):
+        for old, new, expected in (
+                ("app_port: 1", 'app_port: "1"', ["blog", "dash", "photos"]),
+                ("env_vault: true", 'env_vault: "True"', ["blog"])):
+            self.assertEqual(self.host_a(BASE.replace(old, new))[0], expected, new)
+
+    def test_a_file_directly_in_compose_is_no_stack(self):
+        self.assertEqual(self.run_detect(["compose/blog", "compose/photos"]), ([], [], []))
+
+    def test_file_which_was_not_readable_at_the_base(self):
+        stacks, _, notes = self.host_a(BASE, "stacks: [unclosed")
+        self.assertEqual(stacks, ["blog", "dash", "photos"])
+        self.assertIn("not readable at the base", notes[0])
+
     def test_no_base(self):
         stacks, hosts, _ = self.run_detect(
             [HOST_A, "compose/wiki/x"], after={HOST_A: BASE}, base=False)
@@ -242,6 +264,15 @@ class DetectTest(unittest.TestCase):
 
 
 class MainTest(unittest.TestCase):
+    def test_path_which_is_no_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = os.path.join(tmp, "file")
+            with open(file, "w"):
+                pass
+            # Gone, a directory now, and below something which is a file now.
+            for path in (os.path.join(tmp, "gone"), tmp, os.path.join(file, "x.yml")):
+                self.assertIsNone(dc.read_file(path), path)
+
     def test_exactly_two_lines_when_nothing_changed(self):
         with tempfile.TemporaryDirectory() as tmp:
             changed = os.path.join(tmp, "changed.txt")
@@ -254,6 +285,91 @@ class MainTest(unittest.TestCase):
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 dc.main(["--base", "", "--changed", changed, "--inventory", inv])
         self.assertEqual(out.getvalue(), "AUTO_STACKS=\nAUTO_HOSTS=\n")
+
+
+class GitTest(unittest.TestCase):
+    """main() on a real repository: the base is read through git."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.repo = os.path.join(tmp.name, "repo")
+        os.mkdir(self.repo)
+        # No GIT_DIR and the like from outside, which would point git at
+        # another repository, and no config or hooks of whoever runs this.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                   FORBIDDEN_STACKS="gitlab")
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(os.chdir, os.getcwd())
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com",
+             "-c", "commit.gpgsign=false", *args],
+            check=True, capture_output=True, encoding="utf-8").stdout
+
+    def commit(self, files):
+        for path, text in files.items():
+            full = os.path.join(self.repo, path)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8") as handle:
+                handle.write(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "c")
+        return self.git("rev-parse", "HEAD").strip()
+
+    def main(self, base):
+        """(stdout, lines of stderr) for the changes since the first commit."""
+        changed = os.path.join(self.tmp, "changed.txt")
+        inv = os.path.join(self.tmp, "inventory.json")
+        with open(changed, "w", encoding="utf-8") as handle:
+            handle.write(self.git("-c", "core.quotePath=false", "diff", "--name-only",
+                                  "--no-renames", self.first + "..HEAD"))
+        with open(inv, "w", encoding="utf-8") as handle:
+            json.dump(inventory(), handle)
+        os.chdir(self.repo)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(dc.main(["--base", base, "--changed", changed,
+                                      "--inventory", inv]), 0)
+        return out.getvalue(), err.getvalue().splitlines()
+
+    def test_main_compares_with_the_base_commit(self):
+        other = "inventory/host_vars/host-b/\u00fc.yml"
+        self.git("init", "-q", "-b", "main")
+        self.first = self.commit({
+            HOST_A: BASE,
+            other: "app_user: 1\n",
+            # A file now, a directory afterwards.
+            "inventory/host_vars/bare": "a: 1\n",
+        })
+        os.remove(os.path.join(self.repo, "inventory/host_vars/bare"))
+        self.commit({
+            HOST_A: BASE.replace("version: aaaa", "version: bbbb"),
+            other: "app_user: 2\n",
+            "inventory/host_vars/bare/vars.yml": "a: 1\n",
+            "compose/nobody/docker-compose.yml": "x\n",
+            "compose/gitlab/docker-compose.yml": "x\n",
+        })
+        common = [
+            "changed but not in any host's stacks (staging not counted): nobody",
+        ]
+
+        out, notes = self.main(self.first)
+        self.assertEqual(out, "AUTO_STACKS=blog,dash,wiki\nAUTO_HOSTS=host-a,host-b\n")
+        self.assertEqual(notes[:1], common)
+        self.assertIn("host-b: changed variables (app_user), deploying all its stacks", notes)
+        self.assertEqual(notes[-1], "forbidden, not auto-deployed: gitlab")
+
+        # A commit which git does not know: host_vars are not compared.
+        out, notes = self.main("1" * 40)
+        self.assertEqual(out, "AUTO_STACKS=\nAUTO_HOSTS=\n")
+        self.assertEqual(notes, ["no usable base commit, host_vars are not compared", *common,
+                                 "forbidden, not auto-deployed: gitlab"])
 
 
 if __name__ == "__main__":
